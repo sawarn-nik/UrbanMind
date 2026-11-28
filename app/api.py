@@ -52,6 +52,7 @@ from config import (
     NEWS_API_KEY, TOMTOM_API_KEY, OPENWEATHER_API_KEY,
     ENABLE_TOMTOM, ENABLE_WEATHER, ENABLE_SCRAPER,
     ENABLE_NEWSAPI, ENABLE_RSS,
+    SCORING_MODE, RISK_OBJECTIVE,
 )
 from datetime import datetime, timezone, timedelta
 from weather.route_weather import fetch_weather as _fetch_weather_point
@@ -858,8 +859,12 @@ def _score_route(route_data: dict, events: list[dict],
     else:
         risk_level = "CLEAR"
 
+    bayes = _bayesian_route_block(route_data, recent, city_weather, hgnn_road_probs) \
+        if SCORING_MODE == "bayesian" else None
+
     return {
         **route_data,
+        "bayes":                 bayes,
         "risk_score":            total_risk,
         "disruption_score":      round(disruption_score, 2),
         "weather_score":         weather_score,
@@ -874,6 +879,84 @@ def _score_route(route_data: dict, events: list[dict],
         "event_count":           len(recent),
         "weather":               weather_out,
     }
+
+
+def _route_road_times(route_data: dict) -> dict[str, float]:
+    """
+    Free-flow minutes per road for the probabilistic model.
+    Road routes: exact, from the OSM graph via node_ids.  Other routes
+    (metro / bus / combos without a drive node path): travel_time_min split
+    evenly over their named elements.
+    """
+    from routing.risk_model import road_times_from_graph
+    nodes = route_data.get("node_ids") or route_data.get("nodes")
+    if nodes and len(nodes) > 1:
+        try:
+            from routing.route_engine import _load_graph
+            rt = road_times_from_graph(_load_graph(), nodes)
+            if sum(rt.values()) > 0:
+                return rt
+        except Exception:
+            pass
+    names = [n for n in (route_data.get("road_names") or []) if n]
+    total = float(route_data.get("travel_time_min") or 0.0)
+    if not names:
+        return {"": total}
+    return {n: total / len(names) for n in names}
+
+
+def _bayesian_route_block(route_data: dict, route_events: list[dict],
+                          city_weather: dict | None,
+                          hgnn_road_probs: dict | None) -> dict:
+    """Probabilistic scoring of one route (SCORING_MODE=bayesian)."""
+    from routing.risk_model import DEFAULT_PARAMS, evaluate_routes
+    params = DEFAULT_PARAMS.with_(objective=RISK_OBJECTIVE)
+    wsi = None
+    if city_weather and city_weather.get("success"):
+        raw = city_weather.get("max_wsi")
+        if raw is None:
+            raw = city_weather.get("avg_wsi")
+        # weather_risk.compute_weather_risk returns WSI in [0, 1];
+        # risk_model expects the paper's [0, 10] scale.
+        wsi = None if raw is None else float(raw) * 10.0
+    road_times = _route_road_times(route_data)
+    res = evaluate_routes([{"road_times": road_times}], route_events,
+                          hour=datetime.now().hour, params=params,
+                          hgnn_probs_per_route=[hgnn_road_probs or {}], wsi=wsi)[0]
+    d = res["dist"]
+    return {
+        "objective":        RISK_OBJECTIVE,
+        "objective_min":    round(res["objective"], 2),
+        "expected_time_min": round(d.mean, 2),
+        "p95_time_min":     round(d.p95, 2),
+        "cvar_time_min":    round(d.cvar, 2),
+        "free_flow_min":    round(d.base, 2),
+        "road_posteriors":  {k: round(v, 4) for k, v in res["posteriors"].items()},
+        "road_expected_delay_min": {k: round(v, 2) for k, v in d.contributions.items()},
+        "road_times":       {k: round(v, 2) for k, v in road_times.items()},
+        "wsi":              wsi,
+    }
+
+
+def _explanation_text(exp: dict, scored: list[dict]) -> str:
+    """Template sentence built only from fields of the faithful explanation."""
+    best = exp["best_route"]
+    label = scored[best].get("label") or f"Route {best + 1}"
+    decisive = [e for e in exp["evidence"] if e["decisive"]]
+    parts = [f"{label} is recommended"]
+    if decisive:
+        e = decisive[0]
+        alt = scored[e["best_without"]].get("label") or f"Route {e['best_without'] + 1}"
+        parts.append(f"because of a reported {e['event_type'].replace('_', ' ')} on "
+                     f"{e['road'].title()} ({e['severity']}, {e['reports']} report(s)); "
+                     f"without it, {alt} would be chosen")
+    elif exp["evidence"]:
+        parts.append("on travel time; reported events changed route risk but did not change the choice")
+    else:
+        parts.append("on travel time; no reported events affect the candidate routes")
+    if exp.get("weather_decisive"):
+        parts.append("current weather conditions also changed the choice")
+    return "; ".join(parts) + "."
 
 
 def _pick_best_route(scored: list[dict]) -> int:
@@ -904,6 +987,9 @@ def _pick_best_route(scored: list[dict]) -> int:
         return 0.0
 
     def composite(r: dict) -> float:
+        if SCORING_MODE == "bayesian" and r.get("bayes"):
+            # objective already in minutes (E[T] or CVaR_α[T]); add metro wait
+            return r["bayes"]["objective_min"] + _metro_wait_min(r)
         effective_time = r["travel_time_min"] + _metro_wait_min(r)
         return effective_time * (1.0 + r["risk_score"] / MAX_RISK)
 
@@ -1363,6 +1449,25 @@ def fetch_disruptions(req: DisruptionRequest):
     for i, r in enumerate(scored):
         r["is_best"] = (i == best_i)
 
+    # Faithful explanation (SCORING_MODE=bayesian): leave-one-out attribution
+    # and counterfactual "decisive evidence" computed with the same model that
+    # made the choice — see routing/risk_model.explain_choice.
+    explanation = None
+    if SCORING_MODE == "bayesian" and scored:
+        try:
+            from routing.risk_model import DEFAULT_PARAMS, explain_choice
+            recent_events = [e for e in events
+                             if e.get("is_recent", True) and not e.get("is_future_event", False)]
+            wsi = (scored[0].get("bayes") or {}).get("wsi")
+            explanation = explain_choice(
+                [{"road_times": (r.get("bayes") or {}).get("road_times") or _route_road_times(r)}
+                 for r in scored],
+                recent_events, hour=datetime.now().hour,
+                params=DEFAULT_PARAMS.with_(objective=RISK_OBJECTIVE), wsi=wsi)
+            explanation["text"] = _explanation_text(explanation, scored)
+        except Exception as _ee:
+            print(f"  [API] explanation failed: {_ee}")
+
     # ── Write HGNN outputs back to DB — after scoring so hgnn_multiplier is set
     try:
         _db_session = get_session()
@@ -1394,6 +1499,7 @@ def fetch_disruptions(req: DisruptionRequest):
     return {
         "routes":        scored,
         "best_route_id": scored[best_i]["id"] if scored else None,
+        "explanation":   explanation,
         "events":        events,
         "markers":       markers,
         "total_events":  len(events),

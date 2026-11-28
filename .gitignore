@@ -67,3 +67,10 @@ app/hgnn/weights/*.pth
 
 docs/Copy of abstract-template_future_mobility_conference_iitkgp.pdf
 docs/
+
+# local parse settings and logs
+scripts/parse.env
+logs/
+.neon
+node_modules/
+.env.local

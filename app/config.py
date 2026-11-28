@@ -2,6 +2,10 @@ import os
 from dotenv import load_dotenv
 
 load_dotenv()
+# Neon: `neon deploy` / `neon env pull` writes DATABASE_URL (pooled) and
+# DATABASE_URL_UNPOOLED (direct) to .env.local in the repository root.
+# Values already in the environment (e.g. GitHub Actions secrets) win.
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env.local"))
 
 # ── Base directory — always the app/ folder regardless of cwd ────────────────
 _APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -78,7 +82,14 @@ MAX_CONSECUTIVE_DUPES = int(
 )
 
 # ── Database ──────────────────────────────────────────────────────────────────
-DATABASE_URL = os.getenv(
+# Batch jobs that create tables and hold one connection (collect.py,
+# parse_pending.py) set USE_DIRECT_DB_URL=true to use Neon's direct (unpooled)
+# endpoint, as Neon recommends for schema changes; the web API keeps the pooled URL.
+DATABASE_URL = (
+    os.getenv("DATABASE_URL_UNPOOLED")
+    if os.getenv("USE_DIRECT_DB_URL", "").lower() == "true" and os.getenv("DATABASE_URL_UNPOOLED")
+    else None
+) or os.getenv(
     "DATABASE_URL",
     f"sqlite:///{os.path.join(_APP_DIR, 'traffic_events.db')}",
 )
@@ -86,6 +97,13 @@ DATABASE_URL = os.getenv(
 # ── Scoring ───────────────────────────────────────────────────────────────────
 SEVERITY_SCORES = {"low": 2, "medium": 5, "high": 10}
 DEFAULT_SCORE   = 1
+
+# Route scoring mode (journal revision):
+#   "heuristic" — original additive risk score + time × (1 + risk/20)   [default, unchanged behaviour]
+#   "bayesian"  — routing/risk_model.py: per-road posterior → travel-time
+#                 distribution → argmin E[T] or CVaR_α(T)
+SCORING_MODE   = os.getenv("SCORING_MODE", "heuristic").lower()
+RISK_OBJECTIVE = os.getenv("RISK_OBJECTIVE", "cvar").lower()   # "mean" | "cvar"
 
 # ── Source enable/disable flags ───────────────────────────────────────────────
 # Set any of these to "false" in .env to disable a source
