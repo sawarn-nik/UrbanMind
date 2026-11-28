@@ -20,7 +20,7 @@ name: collect-data
 
 on:
   schedule:
-    - cron: "*/30 * * * *"      # GitHub may delay scheduled runs by several minutes
+    - cron: "13,43 * * * *"     # every 30 min, off the busy :00/:30 marks (GitHub drops/delays those most)
   workflow_dispatch:
 
 concurrency:
