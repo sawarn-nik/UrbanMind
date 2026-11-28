@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Optional: run scripts/parse_daily.sh every morning at 09:00.
+     1. Replace REPO_PATH below with the absolute path of this repository.
+     2. cp scripts/com.urbanmind.parse-daily.plist ~/Library/LaunchAgents/
+     3. launchctl load ~/Library/LaunchAgents/com.urbanmind.parse-daily.plist
+     If the Mac is asleep at 09:00, launchd runs the job when it wakes.
+     Remove with: launchctl unload ~/Library/LaunchAgents/com.urbanmind.parse-daily.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.urbanmind.parse-daily</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>REPO_PATH/scripts/parse_daily.sh</string></array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>StandardOutPath</key><string>REPO_PATH/logs/launchd.out</string>
+  <key>StandardErrorPath</key><string>REPO_PATH/logs/launchd.err</string>
+</dict>
+</plist>

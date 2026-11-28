@@ -87,7 +87,10 @@ class TrafficEvent(Base):
 
 # ── Engine & session factory ──────────────────────────────────────────────────
 
-engine = create_engine(DATABASE_URL, echo=False)
+# pool_pre_ping: Neon suspends idle computes, which can leave stale pooled
+# connections; pre-ping transparently replaces them. Not needed for SQLite.
+engine = create_engine(DATABASE_URL, echo=False,
+                       pool_pre_ping=not DATABASE_URL.startswith("sqlite"))
 
 SessionLocal = sessionmaker(bind=engine)
 
@@ -117,6 +120,8 @@ def _migrate_add_columns():
         ("severity_corrected", "BOOLEAN DEFAULT 0"),
         ("verified_severity",  "VARCHAR(10)"),
     ]
+    if engine.dialect.name != "sqlite":
+        return  # PRAGMA is SQLite-only; other databases get all columns from create_all
     try:
         with engine.connect() as conn:
             from sqlalchemy import text

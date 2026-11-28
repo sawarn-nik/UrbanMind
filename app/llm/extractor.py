@@ -15,6 +15,7 @@ Key optimisations in this version:
   7. Global LLM call budget cap to prevent exhausting quota in one run.
 """
 
+import os
 import time
 import random
 import re
@@ -236,7 +237,10 @@ def _get_model():
         try:
             from langchain_ollama import ChatOllama
             from config import OLLAMA_MODEL
-            return ChatOllama(model=OLLAMA_MODEL)
+            # Ollama's default context is 2048 tokens; the extraction prompt is
+            # ~4.6k, so without num_ctx it would be silently truncated.
+            return ChatOllama(model=OLLAMA_MODEL, temperature=0.1,
+                              num_ctx=int(os.getenv("OLLAMA_NUM_CTX", "8192")))
         except Exception as e:
             print(f"[Extractor] Ollama init failed: {e}")
         print("[Extractor] Ollama unavailable — falling back to OpenRouter")
@@ -387,6 +391,14 @@ def extract_event(
         print(f"[Extractor] LLM budget exhausted ({MAX_LLM_CALLS_PER_RUN} calls) "
               f"— skipping remaining articles this run.")
         return None
+
+    # ── Local Claude Code CLI backend (batch parsing on a user's machine) ─────
+    # Raises llm.claude_cli.ClaudeCLIError on CLI failure so callers can keep
+    # the item pending instead of treating it as "no event".
+    if LLM_BACKEND.lower() == "claude_cli":
+        from llm.claude_cli import extract_with_claude_cli
+        _llm_call_count += 1
+        return extract_with_claude_cli(text)
 
     _current_text = text
     primary, fallback = _get_chains()

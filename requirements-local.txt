@@ -1,0 +1,3 @@
+# Extra dependencies for parsing collected items on your own machine
+# (app/parse_pending.py). Install with:  pip install -r req.txt -r requirements-collect.txt -r requirements-local.txt
+langchain-ollama==1.1.0      # only needed for --backend ollama
