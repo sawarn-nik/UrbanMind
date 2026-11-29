@@ -4,7 +4,7 @@ Two parts:
 
 | Part | Where | How often | What it does | LLM |
 |---|---|---|---|---|
-| **Collect** | GitHub Actions (`.github/workflows/collect.yml` → `app/collect.py --mode raw`) | every 30 min | TomTom incidents → events; weather reading; raw news/advisory items saved as `pending` | none |
+| **Collect** | GitHub Actions (`.github/workflows/collect.yml` → `app/collect.py --mode raw`) | hourly | TomTom incidents → events; weather reading; raw news/advisory items saved as `pending` | none |
 | **Parse** | your Mac (`scripts/parse_daily.sh` → `app/parse_pending.py`) | once a day (manual or 09:00 via launchd) | extracts events from `pending` items with Claude Code or a local Ollama model | Claude Code subscription **or** local Ollama |
 
 Everything is stored in one Postgres database (free Neon tier).

@@ -1,5 +1,5 @@
 # Scheduled data collection for the EAAI journal study.
-# Runs app/collect.py --mode raw every 30 minutes and writes to the Postgres
+# Runs app/collect.py --mode raw every hour and writes to the Postgres
 # database in the DATABASE_URL secret (e.g. Neon free tier). NO LLM is used here:
 # TomTom incidents become events directly, and news/advisory items are stored as
 # "pending" for app/parse_pending.py, which you run on your own machine.
@@ -20,7 +20,7 @@ name: collect-data
 
 on:
   schedule:
-    - cron: "13,43 * * * *"     # every 30 min, off the busy :00/:30 marks (GitHub drops/delays those most)
+    - cron: "13 * * * *"        # hourly, off the busy :00 mark; GitHub drops many scheduled runs, so an external trigger (cron-job.org) also dispatches it hourly
   workflow_dispatch:
 
 concurrency:
