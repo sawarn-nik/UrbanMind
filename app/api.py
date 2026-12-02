@@ -407,6 +407,10 @@ def _process_articles(articles: list[dict], session, drop_log: list | None = Non
             continue
 
         source = article.get("source", "")
+        if source == "rss_kolkata_desk":
+            # City-section headlines rarely name the city ("1 dies in two-wheeler
+            # accidents"); tell the model where the story was published.
+            text = "[Published in the Kolkata city news section]\n" + text
         event  = extract_event(text, article=article)
         if event is None:
             _log("no_event")
