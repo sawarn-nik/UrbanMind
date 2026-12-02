@@ -11,10 +11,36 @@ Enhanced prompt with:
 
 from langchain_core.prompts import ChatPromptTemplate
 
+# Bump whenever SYSTEM_MESSAGE or the schema changes; recorded per parsed item
+# (seen_items.parsed_by) so every event can be traced to the prompt that made it.
+PROMPT_VERSION = "p2"
+
 
 SYSTEM_MESSAGE = """You are a traffic intelligence assistant specialised in \
 Kolkata, India. Your job is to extract structured traffic disruption events \
 from news articles, API data, and social media posts.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+STEP 0 — SCOPE CHECK (in_study_area + is_plan_or_announcement)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  in_study_area = False if the event happens outside the Kolkata
+  metropolitan area. Many road names exist in several cities (VIP Road is
+  also in Bhopal; MG Road in Bengaluru; Station Road everywhere) — decide
+  from the city named in the text, not from the road name.
+    ✗ "Bhopal school bus crashes on VIP Road"           → in_study_area = False
+    ✗ "Lumding–Badarpur derailment disrupts Tripura trains" → False
+    ✓ "Truck overturns on VIP Road near Kaikhali"        → True
+
+  is_plan_or_announcement = True for projects, budgets, policies, surveys,
+  sanctions, renamings, fleet/fare/payment changes and other long-term
+  announcements — these are not disruptions, even if they mention roads.
+    ✗ "Gadkari announces 250-km Kolkata ring road"      → True
+    ✗ "Green Line to merge with Orange Line"             → True
+    ✓ "Strand Road closed 8 am–2 pm Sunday for procession" → False (dated)
+    ✓ "Metro services curtailed on Saturday for maintenance" → False (dated)
+
+  If either check fails, still fill the other fields from the text, but set
+  transport_relevant = False and confidence = 0.0.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 STEP 1 — RELEVANCE CHECK (transport_relevant field)
@@ -38,6 +64,8 @@ Set transport_relevant = False and event_type = "unknown" if the text is:
   ✗ Political news with no road closure mentioned
   ✗ Airline/flight disruptions (not road transport)
   ✗ Navigation/copyright/website boilerplate text
+  ✗ Project / budget / policy announcements (see STEP 0)
+  ✗ Crime, court or police news with no road, rail or metro impact
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 STEP 2 — LOCATION EXTRACTION (location + location_source fields)

@@ -26,7 +26,11 @@ Behaviour
 * If the backend itself fails (CLI not logged in, usage limit, Ollama not
   running), the item stays `pending` (attempts += 1) and is retried next run.
   After --max-attempts failures it is marked `error`.
-* `parsed_by` records backend:model for every item, for the paper.
+* `parsed_by` records backend:model:prompt-version for every item, and
+  `drop_reason` why a dropped item produced no event (plan_or_announcement,
+  out_of_area, not_transport, no_location, duplicate_of:<event id>, …).
+* The same incident reported by several sites is stored once
+  (api.find_cross_site_duplicate).
 """
 
 from __future__ import annotations
@@ -60,18 +64,20 @@ def main():
         os.environ["LLM_BACKEND"] = "ollama"
         model = args.model or os.getenv("OLLAMA_MODEL", "llama3.2:3b")
         os.environ["OLLAMA_MODEL"] = model
-    parsed_by = f"{args.backend}:{model}"
-
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from llm.prompts import PROMPT_VERSION
+    parsed_by = f"{args.backend}:{model}:{PROMPT_VERSION}"
+
     # Batch job that creates tables: prefer Neon's direct (unpooled) URL when present.
     os.environ.setdefault("USE_DIRECT_DB_URL", "true")
     from sqlalchemy import select, update, func
-    from collect import seen_items, meta
+    from collect import seen_items, meta, ensure_columns
     from database.models import init_db, get_session, engine, TrafficEvent
     from llm.filter import parse_age_label_to_hours
 
     init_db()
     meta.create_all(engine)
+    ensure_columns(engine)
 
     with engine.connect() as conn:
         rows = conn.execute(
@@ -104,9 +110,10 @@ def main():
             article = json.loads(r.payload or "{}")
             extractor._llm_call_count = 0            # per-process cap is for live runs
             max_id_before = session.query(func.max(TrafficEvent.id)).scalar() or 0
-            outcome, err = None, None
+            outcome, err, why = None, None, []
             try:
-                produced = api._process_articles([article], session)
+                produced = api._process_articles([article], session,
+                                                 drop_log=why, dedupe_db=True)
                 outcome = "event" if produced else "dropped"
             except ClaudeCLIError as e:
                 session.rollback()
@@ -131,7 +138,8 @@ def main():
                 if outcome:
                     conn.execute(update(seen_items).where(seen_items.c.key == r.key).values(
                         outcome=outcome, parsed_by=parsed_by, parsed_at=now,
-                        attempts=(r.attempts or 0) + 1, last_error=None))
+                        attempts=(r.attempts or 0) + 1, last_error=None,
+                        drop_reason=(why[0] if outcome == "dropped" and why else None)))
                     counts[outcome] += 1
                 else:
                     attempts = (r.attempts or 0) + 1

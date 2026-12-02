@@ -209,6 +209,36 @@ class TrafficEventSchema(BaseModel):
         )
     )
 
+    # ── Scope checks (prompt v2) ──────────────────────────────────────────────
+    # Defaults keep the non-LLM paths (TomTom/HERE direct extraction) valid;
+    # the Claude CLI backend marks every field as required so the model must
+    # answer these explicitly.
+
+    in_study_area: bool = Field(
+        default=True,
+        description=(
+            "True ONLY if the disruption physically happens inside the Kolkata "
+            "metropolitan area (Kolkata, Howrah, Salt Lake/Bidhannagar, New Town/"
+            "Rajarhat, Dum Dum, Barasat, Barrackpore, South 24 Parganas fringe). "
+            "False for any other city or state, even if a road or place shares a "
+            "name with a Kolkata one (e.g. 'VIP Road, Bhopal' or 'MG Road, Bengaluru' "
+            "are False)."
+        )
+    )
+
+    is_plan_or_announcement: bool = Field(
+        default=False,
+        description=(
+            "True if the text is about a proposed, sanctioned or planned project, "
+            "budget, policy, survey, tender, renaming, fleet purchase or other "
+            "long-term announcement (e.g. 'Rs 14,000 crore ring road announced', "
+            "'Green Line to merge with Orange Line', 'UPI payment on buses') "
+            "rather than a disruption that is happening now or is scheduled for "
+            "a specific date/time. A dated closure, diversion, procession, block "
+            "or maintenance shutdown is NOT a plan (False)."
+        )
+    )
+
     # ── Validators ────────────────────────────────────────────────────────────
 
     @field_validator("confidence")

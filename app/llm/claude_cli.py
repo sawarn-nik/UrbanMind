@@ -55,7 +55,15 @@ def _inline_refs(schema: dict) -> dict:
     return walk(schema)
 
 
-_SCHEMA_JSON = json.dumps(_inline_refs(TrafficEventSchema.model_json_schema()))
+def _all_required(schema: dict) -> dict:
+    """Fields with Python defaults (needed by the non-LLM TomTom path) are
+    optional in the Pydantic schema; for the LLM every field is required, so
+    the model answers the scope checks explicitly instead of omitting them."""
+    schema["required"] = list(schema.get("properties", {}))
+    return schema
+
+
+_SCHEMA_JSON = json.dumps(_all_required(_inline_refs(TrafficEventSchema.model_json_schema())))
 
 
 def _messages(text: str) -> tuple[str, str]:
