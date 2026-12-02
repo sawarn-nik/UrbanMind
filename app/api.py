@@ -42,7 +42,7 @@ from llm.filter import (
     filter_by_route_relevance, format_date_ddmmyy, format_today_ddmmyy,
 )
 from llm.location_resolver import resolve_location
-from llm.filter import is_valid_extracted_event, enforce_location_or_drop
+from llm.filter import drop_reason, enforce_location_or_drop
 from scoring.congestion_score import compute_score, compute_weighted_score
 from scoring.confidence import compute_enhanced_confidence, get_source_reliability
 from scoring.impact_duration import estimate_impact
@@ -346,27 +346,75 @@ def _fetch_road_articles(roads: list[str], tomtom_cache: list[dict]) -> list[dic
 
 # ── Event extraction pipeline ──────────────────────────────────────────────────
 
-def _process_articles(articles: list[dict], session) -> list[dict]:
+_DUP_STOP = {"the", "a", "an", "of", "in", "on", "at", "near", "to", "and", "for",
+             "due", "road", "kolkata", "area", "from", "with", "by", "after", "over"}
+
+
+def _dup_tokens(*parts: str | None) -> set[str]:
+    import re as _re
+    txt = " ".join(p or "" for p in parts).lower()
+    return {t for t in _re.findall(r"[a-z0-9]+", txt) if t not in _DUP_STOP and len(t) > 1}
+
+
+def find_cross_site_duplicate(session, event_type: str, location: str | None,
+                              reason: str | None, window_h: int = 36) -> int | None:
+    """
+    The same incident is often reported by several news sites (and by Google
+    News under each of them). Return the id of an already-stored news event of
+    the same type whose location (Jaccard ≥ 0.6) or location+reason (≥ 0.45)
+    overlaps, within `window_h` hours; else None. TomTom events are never
+    matched — they are an independent source and are fused later.
+    """
+    since = datetime.utcnow() - timedelta(hours=window_h)
+    loc_t = _dup_tokens(location)
+    all_t = _dup_tokens(location, reason)
+    if not all_t:
+        return None
+    rows = (session.query(TrafficEvent.id, TrafficEvent.location, TrafficEvent.reason)
+            .filter(TrafficEvent.source != "tomtom_traffic",
+                    TrafficEvent.event_type == event_type,
+                    TrafficEvent.fetched_at >= since)
+            .all())
+    jac = lambda a, b: len(a & b) / len(a | b) if a and b else 0.0
+    for rid, rloc, rreason in rows:
+        if jac(loc_t, _dup_tokens(rloc)) >= 0.6 or jac(all_t, _dup_tokens(rloc, rreason)) >= 0.45:
+            return rid
+    return None
+
+
+def _process_articles(articles: list[dict], session, drop_log: list | None = None,
+                      dedupe_db: bool = False) -> list[dict]:
     """
     Run the full extraction pipeline on a list of articles.
     Uses your enhanced pipeline: location resolver, multi-factor confidence,
     impact duration, DB persist — same as main.py.
+
+    drop_log:  if given, a reason code is appended for every article that
+               does not produce an event (used by parse_pending.py).
+    dedupe_db: if True, an event that duplicates an already-stored news event
+               (find_cross_site_duplicate) is not stored again (batch parsing
+               only; the live API keeps returning it for routing).
     """
     results = []
+    _log = (lambda r: drop_log.append(r)) if drop_log is not None else (lambda r: None)
 
     for raw_article in articles:
         article = dict(raw_article)
         road    = article.get("_road", "unknown")
         text    = build_article_text(article.get("title", ""), article.get("description", ""))
         if not text.strip():
+            _log("empty_text")
             continue
 
         source = article.get("source", "")
         event  = extract_event(text, article=article)
         if event is None:
+            _log("no_event")
             continue
 
-        if not is_valid_extracted_event(event):
+        _why = drop_reason(event)
+        if _why:
+            _log(_why)
             continue
 
         resolved_location, loc_source, loc_inferred = resolve_location(
@@ -380,7 +428,15 @@ def _process_articles(articles: list[dict], session) -> list[dict]:
             source=source,
         )
         if not keep:
+            _log("no_location")
             continue
+
+        if dedupe_db and source != "tomtom_traffic":
+            dup = find_cross_site_duplicate(session, event.event_type.value,
+                                            resolved_location, event.reason)
+            if dup is not None:
+                _log(f"duplicate_of:{dup}")
+                continue
 
         road_name  = event.road_name or road
 

@@ -79,6 +79,11 @@ _ALWAYS_KOLKATA_SOURCES = {
 # Sources that are REAL-TIME and should skip the age check entirely.
 # Only structured APIs that fetch live data belong here.
 # Scraper/RSS sources have real publication dates and MUST be age-checked.
+# City-section feeds of newspapers: already Kolkata-scoped (no "Kolkata"
+# keyword needed in the headline) but still keyword-checked for transport
+# relevance, since most city news is not about traffic.
+_CITY_DESK_SOURCES = {"rss_kolkata_desk"}
+
 _REALTIME_SOURCES = {
     "tomtom_traffic", "here_traffic",
     "openweathermap", "openweathermap_alert",
@@ -211,7 +216,7 @@ def is_kolkata_scoped(title: str, description: str, source: str) -> bool:
     API sources (TomTom, HERE, Weather) are always Kolkata-scoped.
     For other sources, at least one Kolkata keyword must be present.
     """
-    if source in _ALWAYS_KOLKATA_SOURCES:
+    if source in _ALWAYS_KOLKATA_SOURCES or source in _CITY_DESK_SOURCES:
         return True
 
     combined = (title + " " + description).lower()
@@ -547,26 +552,49 @@ def filter_articles(
 # Confidence threshold above which we keep an event even without a location
 HIGH_CONFIDENCE_THRESHOLD = 0.60
 
-def is_valid_extracted_event(event) -> bool:
+# Other cities/regions that appear in national news feeds. A location naming
+# one of these is outside the study area even if the road name matches a
+# Kolkata road (e.g. "VIP Road, Bhopal"). Checked on the extracted location
+# only, as a deterministic backstop to the LLM's in_study_area flag.
+_OTHER_PLACES = (
+    "bhopal", "mumbai", "delhi", "noida", "gurugram", "gurgaon", "bengaluru",
+    "bangalore", "chennai", "hyderabad", "pune", "ahmedabad", "jaipur",
+    "lucknow", "kanpur", "patna", "ranchi", "jamshedpur", "dhanbad",
+    "guwahati", "bhubaneswar", "cuttack", "odisha", "assam", "tripura",
+    "agartala", "siliguri", "darjeeling", "jharkhand", "bihar",
+    "uttar pradesh", "dhaka", "bangladesh", "nepal",
+)
+
+
+def drop_reason(event) -> str | None:
     """
-    Post-LLM filter: discard events that are not transport-relevant,
-    have zero confidence, or are clearly not about Kolkata.
+    Post-LLM filter. Returns None if the event should be kept, otherwise a
+    short reason code (recorded in seen_items.drop_reason for the paper):
+      not_transport · plan_or_announcement · out_of_area · low_confidence
     NOTE: Location enforcement is handled separately in enforce_location_or_drop()
     so that the location resolver gets a chance to run first.
     """
     if event is None:
-        return False
-
+        return "no_event"
+    if getattr(event, "is_plan_or_announcement", False):
+        return "plan_or_announcement"
+    if not getattr(event, "in_study_area", True):
+        return "out_of_area"
+    loc = f"{event.location or ''} {event.road_name or ''}".lower()
+    if any(re.search(rf"\b{re.escape(p)}\b", loc) for p in _OTHER_PLACES):
+        return "out_of_area"
     if hasattr(event, "transport_relevant") and not event.transport_relevant:
-        return False
-
+        return "not_transport"
     if event.event_type.value == "unknown" and event.confidence < 0.1:
-        return False
-
+        return "not_transport"
     if event.confidence < 0.15:
-        return False
+        return "low_confidence"
+    return None
 
-    return True
+
+def is_valid_extracted_event(event) -> bool:
+    """True if drop_reason(event) is None (kept for backward compatibility)."""
+    return drop_reason(event) is None
 
 
 def enforce_location_or_drop(

@@ -55,6 +55,7 @@ SOURCE_RELIABILITY: dict[str, float] = {
     "twitter_kolkatametrorail": 0.85,
     "twitter_wbpolice":         0.82,
     "rss_city":                 0.70,
+    "rss_kolkata_desk":         0.70,
     "rss":                      0.65,
     "newsapi":                  0.55,
     "twitter_search":           0.50,
@@ -172,7 +173,7 @@ def compute_multi_source_confirmation(results: list[dict]) -> dict[str, bool]:
         "wb_disaster_scrape", "wb_disaster_news",
         "indian_railways_news", "eastern_railway_news", "kmc_waterlogging",
     }
-    _NEWS    = {"rss", "rss_city", "newsapi"}
+    _NEWS    = {"rss", "rss_city", "rss_kolkata_desk", "newsapi"}
     _WEATHER = {"openweathermap", "openweathermap_alert"}
 
     def _cat(src: str) -> str:

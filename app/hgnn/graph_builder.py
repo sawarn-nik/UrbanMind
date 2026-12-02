@@ -70,7 +70,7 @@ SOURCE_RELIABILITY = {
     "twitter_official": 0.80, "twitter_kolkatapolice": 0.85,
     "twitter_kmckolkata": 0.82, "twitter_kolkatametrorail": 0.85,
     "twitter_wbpolice": 0.82,
-    "rss_city": 0.70, "rss": 0.65, "newsapi": 0.55,
+    "rss_city": 0.70, "rss_kolkata_desk": 0.70, "rss": 0.65, "newsapi": 0.55,
     "twitter_search": 0.50,
 }
 DEFAULT_RELIABILITY = 0.45

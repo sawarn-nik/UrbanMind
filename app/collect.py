@@ -83,6 +83,7 @@ seen_items = Table(
     Column("parsed_at", DateTime(timezone=True)),
     Column("attempts", Integer, default=0),
     Column("last_error", Text),
+    Column("drop_reason", String(80)),  # why a parsed item gave no event (parse_pending.py)
 )
 
 weather_observations = Table(
@@ -107,6 +108,15 @@ collector_runs = Table(
     Column("by_source", Text),          # JSON
     Column("errors", Text),
 )
+
+
+def ensure_columns(engine) -> None:
+    """Add columns introduced after the tables were first created (idempotent)."""
+    from sqlalchemy import inspect, text
+    have = {c["name"] for c in inspect(engine).get_columns("seen_items")}
+    if "drop_reason" not in have:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE seen_items ADD COLUMN drop_reason VARCHAR(80)"))
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -147,6 +157,34 @@ def fetch_news_recent(max_items: int = 10) -> list[dict]:
         except Exception as e:
             print(f"  [collect] news query failed '{q}': {e}")
         time.sleep(0.3)
+    return out
+
+
+# Kolkata city sections of national newspapers. They carry local incidents
+# (accidents, blockades, closures) that rarely reach the Google News queries,
+# and need no "Kolkata" keyword in the headline to be in scope.
+CITY_DESK_FEEDS = {
+    "toi_kolkata":   "https://timesofindia.indiatimes.com/rssfeeds/-2128830821.cms",
+    "ie_kolkata":    "https://indianexpress.com/section/cities/kolkata/feed/",
+    "hindu_kolkata": "https://www.thehindu.com/news/cities/kolkata/feeder/default.rss",
+}
+
+
+def fetch_city_desks(max_items: int = 60) -> list[dict]:
+    from ingestion.rss_fetcher import fetch_rss
+    out = []
+    for name, url in CITY_DESK_FEEDS.items():
+        try:
+            for i in fetch_rss(url, max_items=max_items):
+                out.append({
+                    "title": i.get("title", ""), "description": i.get("description", ""),
+                    "url": i.get("link", ""), "source": "rss_kolkata_desk",
+                    "age_label": i.get("age_label", "unknown date"),
+                    "is_recent": i.get("is_recent", True),
+                    "_road": "Kolkata (city desk)", "_feed": name,
+                })
+        except Exception as e:
+            print(f"  [collect] city desk '{name}' failed: {e}")
     return out
 
 
@@ -247,6 +285,11 @@ def run_once(max_llm: int = 40, dry_run: bool = False, mode: str = "raw") -> dic
     except Exception as e:
         errors.append(f"news: {e}")
 
+    try:
+        articles += fetch_city_desks()
+    except Exception as e:
+        errors.append(f"city_desks: {e}")
+
     # in-run dedup by key
     by_key: dict[str, dict] = {}
     for a in articles:
@@ -288,7 +331,7 @@ def run_once(max_llm: int = 40, dry_run: bool = False, mode: str = "raw") -> dic
 
     # Priority within the LLM budget: TomTom (no LLM) → fresh news → official
     # advisories / scrapers → generic city feeds.
-    _prio = {"tomtom_traffic": 0, "rss_news": 1, "rss_city": 3}
+    _prio = {"tomtom_traffic": 0, "rss_news": 1, "rss_kolkata_desk": 1, "rss_city": 3}
     new.sort(key=lambda ka: _prio.get(ka[1].get("source"), 2))
 
     llm_ok, llm_err = (True, "")
