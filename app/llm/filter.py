@@ -566,7 +566,7 @@ _OTHER_PLACES = (
 )
 
 
-def drop_reason(event) -> str | None:
+def drop_reason(event, source: str = "") -> str | None:
     """
     Post-LLM filter. Returns None if the event should be kept, otherwise a
     short reason code (recorded in seen_items.drop_reason for the paper):
@@ -580,9 +580,14 @@ def drop_reason(event) -> str | None:
         return "plan_or_announcement"
     if not getattr(event, "in_study_area", True):
         return "out_of_area"
-    loc = f"{event.location or ''} {event.road_name or ''}".lower()
-    if any(re.search(rf"\b{re.escape(p)}\b", loc) for p in _OTHER_PLACES):
-        return "out_of_area"
+    # Backstop for LLM-extracted text only: structured feeds are already
+    # bounded to the study area, and local roads carry other cities' names
+    # ("Delhi Road", "Mumbai Kolkata Road", "Bombay Road").
+    if source not in _REALTIME_SOURCES:
+        loc = f"{event.location or ''} {event.road_name or ''}".lower()
+        if any(re.search(rf"\b{re.escape(p)}\b(?!\s+(?:kolkata\s+)?(?:road|rd|highway|expressway))", loc)
+               for p in _OTHER_PLACES):
+            return "out_of_area"
     if hasattr(event, "transport_relevant") and not event.transport_relevant:
         return "not_transport"
     if event.event_type.value == "unknown" and event.confidence < 0.1:

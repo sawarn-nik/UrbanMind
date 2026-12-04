@@ -84,13 +84,40 @@ _GENERIC_LOCATION_STRINGS = {
 }
 
 
+# Study area = the TomTom bbox (88.20–88.50 E, 22.40–22.70 N),
+# used to bound geocoder results so same-named places elsewhere are rejected.
+_GEO_VIEWBOX = (88.20, 22.70, 88.50, 22.40)        # left, top, right, bottom
+
+
+def _geocode_candidates(location: str) -> list[str]:
+    """
+    LLM locations are descriptive ("VIP Road near Kaikhali", "Airport approach
+    road, Kolkata (NSCBI Airport area)"), which Nominatim rarely matches.
+    Try, in order: the landmark after near/at, the parenthetical, the text
+    before near/at/comma, and the cleaned full string.
+    """
+    import re as _re
+    loc = location.strip()
+    paren = _re.findall(r"\(([^)]*)\)", loc)
+    base = _re.sub(r"\([^)]*\)", " ", loc)
+    base = _re.sub(r"\b(kolkata|west bengal|india|area|region|stretch|approach roads?)\b", " ", base, flags=_re.I)
+    parts = _re.split(r"\s+(?:near|at|opposite|beside|towards|between)\s+|,", base, flags=_re.I)
+    parts = [_re.sub(r"\s+", " ", p).strip(" -,") for p in parts]
+    cands = parts[1:] + [_re.sub(r"\b(area|region)\b", "", p, flags=_re.I).strip() for p in paren] \
+            + parts[:1] + [_re.sub(r"\s+", " ", base).strip(" -,")]
+    out, seen = [], set()
+    for c in cands:
+        if len(c) >= 3 and c.lower() not in seen and c.lower() not in _GENERIC_LOCATION_STRINGS:
+            seen.add(c.lower()); out.append(c)
+    return out[:4]
+
+
 def _forward_geocode(location: str) -> tuple[float, float] | None:
     """
-    Forward-geocode a location name → (lat, lon) using Nominatim.
-
-    Results are cached for the lifetime of the process. Generic city-wide
-    strings are skipped to avoid returning a misleading city centroid.
-    Always appends ', Kolkata, West Bengal' to bias results to the city.
+    Forward-geocode a location name → (lat, lon) using Nominatim, bounded to
+    the study area (_GEO_VIEWBOX). Tries several candidate strings
+    (_geocode_candidates), most specific first. Cached per process; generic
+    city-wide strings are skipped to avoid a misleading city centroid.
     """
     from config import ENABLE_NOMINATIM
     if not ENABLE_NOMINATIM:
@@ -103,22 +130,26 @@ def _forward_geocode(location: str) -> tuple[float, float] | None:
     if loc_lower in _fwd_geocode_cache:
         return _fwd_geocode_cache[loc_lower]
 
+    import time as _time
+    import requests as _req
     result = None
-    try:
-        import requests as _req
-        query = f"{location.strip()}, Kolkata, West Bengal, India"
-        resp = _req.get(
-            "https://nominatim.openstreetmap.org/search",
-            params={"q": query, "format": "json", "limit": 1, "addressdetails": 0},
-            headers={"User-Agent": "KolkataTrafficAI/1.0"},
-            timeout=6,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if data:
-            result = (float(data[0]["lat"]), float(data[0]["lon"]))
-    except Exception:
-        pass   # non-fatal — event still persisted, just without coordinates
+    for q in _geocode_candidates(location):
+        try:
+            resp = _req.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": q, "format": "json", "limit": 1, "countrycodes": "in",
+                        "viewbox": ",".join(map(str, _GEO_VIEWBOX)), "bounded": 1},
+                headers={"User-Agent": "UrbanMind-research/1.0 (github.com/sawarn-nik/UrbanMind)"},
+                timeout=8,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            _time.sleep(1.0)                       # Nominatim policy: ≤ 1 request/s
+            if data:
+                result = (float(data[0]["lat"]), float(data[0]["lon"]))
+                break
+        except Exception:
+            pass   # non-fatal — event still persisted, just without coordinates
 
     _fwd_geocode_cache[loc_lower] = result
     return result
@@ -416,7 +447,7 @@ def _process_articles(articles: list[dict], session, drop_log: list | None = Non
             _log("no_event")
             continue
 
-        _why = drop_reason(event)
+        _why = drop_reason(event, source)
         if _why:
             _log(_why)
             continue
