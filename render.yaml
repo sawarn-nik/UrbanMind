@@ -40,9 +40,23 @@ services:
       - key: MIN_ROUTE_DIVERGENCE
         value: "0.20"
 
-      # ── Database — use /data (persistent disk mount point) ─────────────────
+      # ── Database — the Neon Postgres that collect.py fills every hour ──────
+      # Set DATABASE_URL in the dashboard to the Neon *pooled* connection string.
+      # If unset, the app falls back to a local SQLite file and live fetching.
       - key: DATABASE_URL
-        value: sqlite:////data/traffic_events.db
+        sync: false
+
+      # ── Method (matches the paper) ─────────────────────────────────────────
+      - key: SCORING_MODE
+        value: bayesian            # Bayesian risk model; "heuristic" = old score
+      - key: RISK_OBJECTIVE
+        value: cvar                # risk-averse (CVaR); "mean" = expected time
+      - key: TOMTOM_SEVERITY
+        value: guideline           # closure=high, delay<15 min=low
+      - key: EVENT_SOURCE
+        value: db                  # read stored events; "live" = fetch per request
+      - key: EVENT_WINDOW_HOURS
+        value: "3"
 
       # ── Graph cache path — baked into image at /app/cache/ ────────────────
       - key: GRAPH_CACHE_PATH

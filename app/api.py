@@ -53,6 +53,7 @@ from config import (
     ENABLE_TOMTOM, ENABLE_WEATHER, ENABLE_SCRAPER,
     ENABLE_NEWSAPI, ENABLE_RSS,
     SCORING_MODE, RISK_OBJECTIVE,
+    EVENT_SOURCE, EVENT_WINDOW_HOURS, EVENT_ANCHOR, TOMTOM_SEVERITY,
 )
 from datetime import datetime, timezone, timedelta
 from weather.route_weather import fetch_weather as _fetch_weather_point
@@ -589,6 +590,82 @@ def _process_articles(articles: list[dict], session, drop_log: list | None = Non
 
     return results
 
+
+
+# ── Stored events (EVENT_SOURCE=db) ─────────────────────────────────────────────
+# collect.py stores TomTom incidents every hour and parse_pending.py adds parsed
+# news, so the API can serve recent rows instead of re-fetching on every request.
+
+def _age_label(dt: datetime, now: datetime) -> str:
+    mins = max(0, int((now - dt).total_seconds() // 60))
+    if mins < 60:
+        return f"{mins} min ago"
+    if mins < 48 * 60:
+        return f"{mins // 60} h ago"
+    return f"{mins // 1440} days ago"
+
+
+def _db_anchor(session) -> datetime:
+    from sqlalchemy import func
+    if EVENT_ANCHOR == "latest":
+        latest = session.query(func.max(TrafficEvent.fetched_at)).scalar()
+        if latest:
+            return latest
+    return datetime.utcnow()
+
+
+def _load_events_from_db(hours: float | None = None) -> tuple[list[dict], dict]:
+    """Recent stored events as the dicts _score_route expects, plus freshness info.
+    TomTom incidents are re-stored every hour, so only the newest copy of each
+    (source, raw_text) is kept."""
+    from scoring.severity_rules import correct_severities
+    hours = EVENT_WINDOW_HOURS if hours is None else hours
+    session = get_session()
+    try:
+        anchor = _db_anchor(session)
+        since = anchor - timedelta(hours=hours)
+        rows = (session.query(TrafficEvent)
+                .filter(TrafficEvent.fetched_at >= since, TrafficEvent.fetched_at <= anchor)
+                .filter(TrafficEvent.transport_relevant.isnot(False))
+                .order_by(TrafficEvent.fetched_at.desc()).all())
+    finally:
+        session.close()
+    seen, events = set(), []
+    for r in rows:
+        key = (r.source, (r.raw_text or "")[:200])
+        if key in seen:
+            continue
+        seen.add(key)
+        conf = float(r.hgnn_confidence or r.confidence or 0.5)
+        events.append({
+            "id": r.id, "event_type": r.event_type, "location": r.location,
+            "location_inferred": bool(r.location_inferred), "road_name": r.road_name,
+            "severity": r.severity or "low", "confidence": conf, "reason": r.reason,
+            "raw_text": r.raw_text, "time_mentioned": r.time_mentioned,
+            "is_future_event": bool(r.is_future_event), "is_recent": True,
+            "age_label": _age_label(r.fetched_at, anchor),
+            "published_date": r.published_date, "source": r.source,
+            "source_url": r.source_url or "", "tomtom_url": r.tomtom_url or "",
+            "lat": r.lat, "lon": r.lon,
+            "fetched_at": r.fetched_at.isoformat() if r.fetched_at else None,
+            "impact_duration_label": r.impact_duration_label,
+            "estimated_end_time": r.estimated_end_time,
+        })
+    correct_severities(events)
+    for e in events:
+        e["severity_score"] = compute_score(e["severity"])
+        e["weighted_score"] = compute_weighted_score(e["severity"], e["confidence"])
+        e["color"] = SEVERITY_COLOR.get(e["severity"], "#95a5a6")
+    latest = rows[0].fetched_at if rows else None
+    info = {
+        "event_source": "db",
+        "window_hours": hours,
+        "anchor": anchor.isoformat() + "Z",
+        "latest_fetched_at": latest.isoformat() + "Z" if latest else None,
+        "n_events": len(events),
+        "by_source": {s: sum(1 for e in events if e["source"] == s) for s in sorted({e["source"] for e in events})},
+    }
+    return events, info
 
 def _persist_hgnn_outputs(events: list[dict], session) -> None:
     """
@@ -1402,6 +1479,10 @@ def compute_routes_only(req: RouteRequest):
     }
 
 
+class _UseStored(Exception):
+    """Internal: skip the live fetch because stored events were loaded."""
+
+
 @app.post("/api/disruptions")
 def fetch_disruptions(req: DisruptionRequest):
     """
@@ -1409,8 +1490,20 @@ def fetch_disruptions(req: DisruptionRequest):
     scores each route spatially, returns updated risk data + event markers.
     """
     events: list[dict] = []
+    data_info: dict = {"event_source": "live"}
+    if EVENT_SOURCE == "db":
+        try:
+            events, data_info = _load_events_from_db()
+            events = semantic_deduplicate_events(events)
+            print(f"  [API] {len(events)} stored events (last {EVENT_WINDOW_HOURS:g} h)")
+        except Exception as e:
+            print(f"  [API] stored-event read failed, fetching live: {e}")
+            events = []
     session = get_session()
     try:
+        if events:
+            raise _UseStored()
+        data_info = {"event_source": "live"}
         # ── Fetch TomTom ONCE for the whole city, then reuse ──────────────────
         tomtom_cache: list[dict] = []
         if ENABLE_TOMTOM and TOMTOM_API_KEY:
@@ -1477,6 +1570,8 @@ def fetch_disruptions(req: DisruptionRequest):
         # Note: _persist_hgnn_outputs is called AFTER route scoring below,
         # so hgnn_multiplier (set inside _score_route) is included in the write.
 
+    except _UseStored:
+        pass
     except Exception as e:
         import traceback
         print(f"  [API] ERROR in disruption fetch: {e}")
@@ -1561,6 +1656,8 @@ def fetch_disruptions(req: DisruptionRequest):
 
     # ── Write HGNN outputs back to DB — after scoring so hgnn_multiplier is set
     try:
+        if data_info.get("event_source") != "live":
+            raise _UseStored()
         _db_session = get_session()
         _persist_hgnn_outputs(events, _db_session)
         _db_session.close()
@@ -1603,8 +1700,39 @@ def fetch_disruptions(req: DisruptionRequest):
         # City-wide weather context — same value shown for all routes
         "city_weather":  city_weather,
         "mode":          req.mode,
+        "scoring_mode":  SCORING_MODE,
+        "risk_objective": RISK_OBJECTIVE,
+        "data":          data_info,
     }
 
+
+
+@app.get("/api/events")
+def recent_events(hours: float | None = None):
+    """Recent stored incidents for the live feed (EVENT_SOURCE independent)."""
+    events, info = _load_events_from_db(hours)
+    keep = ("id", "event_type", "severity", "location", "road_name", "reason", "source",
+            "source_url", "tomtom_url", "lat", "lon", "age_label", "fetched_at",
+            "impact_duration_label", "is_future_event", "color")
+    order = {"high": 0, "medium": 1, "low": 2}
+    events.sort(key=lambda e: (order.get(e["severity"], 3), e.get("fetched_at") or ""), reverse=False)
+    return {"events": [{k: e.get(k) for k in keep} for e in events], **info}
+
+
+@app.get("/api/status")
+def status():
+    """What the deployment is running, for the UI's About panel and freshness badge."""
+    try:
+        _, info = _load_events_from_db()
+    except Exception as e:
+        info = {"error": str(e)}
+    return {
+        "scoring_mode": SCORING_MODE, "risk_objective": RISK_OBJECTIVE,
+        "event_source": EVENT_SOURCE, "tomtom_severity": TOMTOM_SEVERITY,
+        "event_window_hours": EVENT_WINDOW_HOURS,
+        "database": "postgres" if "postgres" in (os.getenv("DATABASE_URL") or "") else "sqlite",
+        "data": info, "generated_at": now_iso(),
+    }
 
 # ── Serve frontend ─────────────────────────────────────────────────────────────
 

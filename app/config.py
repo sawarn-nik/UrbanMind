@@ -99,11 +99,26 @@ SEVERITY_SCORES = {"low": 2, "medium": 5, "high": 10}
 DEFAULT_SCORE   = 1
 
 # Route scoring mode (journal revision):
-#   "heuristic" — original additive risk score + time × (1 + risk/20)   [default, unchanged behaviour]
 #   "bayesian"  — routing/risk_model.py: per-road posterior → travel-time
-#                 distribution → argmin E[T] or CVaR_α(T)
-SCORING_MODE   = os.getenv("SCORING_MODE", "heuristic").lower()
+#                 distribution → argmin E[T] or CVaR_α(T)   [default; the paper's method]
+#   "heuristic" — original additive risk score + time × (1 + risk/20)
+SCORING_MODE   = os.getenv("SCORING_MODE", "bayesian").lower()
 RISK_OBJECTIVE = os.getenv("RISK_OBJECTIVE", "cvar").lower()   # "mean" | "cvar"
+
+# TomTom severity: "guideline" applies the annotation-guideline rules evaluated
+# in the paper (closure = high, stated queue delay < 15 min = low, >= 15 = medium);
+# "magnitude" keeps TomTom's magnitudeOfDelay mapping.
+TOMTOM_SEVERITY = os.getenv("TOMTOM_SEVERITY", "guideline").lower()
+
+# Where /api/disruptions gets events:
+#   "db"   — recent rows of traffic_events (filled hourly by collect.py into
+#            DATABASE_URL, e.g. Neon); fast. Falls back to "live" if the window is empty.
+#   "live" — fetch TomTom/news/RSS and run extraction on every request (30-60 s).
+EVENT_SOURCE       = os.getenv("EVENT_SOURCE", "db").lower()
+EVENT_WINDOW_HOURS = float(os.getenv("EVENT_WINDOW_HOURS", "3"))
+# "now" (production) or "latest" (anchor the window at the newest stored event;
+# for demos on a frozen snapshot such as experiments/out/study_snapshot.db)
+EVENT_ANCHOR       = os.getenv("EVENT_ANCHOR", "now").lower()
 
 # ── Source enable/disable flags ───────────────────────────────────────────────
 # Set any of these to "false" in .env to disable a source
