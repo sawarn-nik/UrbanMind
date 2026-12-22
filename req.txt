@@ -36,3 +36,4 @@ sqlalchemy==2.0.50
 
 # Config / env
 python-dotenv==1.2.2
+psycopg2-binary==2.9.10    # Neon Postgres (DATABASE_URL)

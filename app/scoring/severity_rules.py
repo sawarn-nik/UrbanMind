@@ -30,6 +30,10 @@ frontend can show the provenance badge and it can be tracked in evaluate_hgnn.
 
 from __future__ import annotations
 
+import re
+
+from config import TOMTOM_SEVERITY
+
 # ── Road classification tables ────────────────────────────────────────────────
 
 # Closure on any of these → HIGH
@@ -178,6 +182,38 @@ def correct_severity(event: dict) -> dict:
     return event
 
 
+_DELAY_RE = re.compile(r"Delay:\s*~?\s*(\d+)\s*min", re.I)
+
+
+def apply_guideline_rules(event: dict) -> dict:
+    """
+    TomTom incidents only: the two rules from the annotation guidelines that the
+    paper's gold labels use (data/annotation/README.md), plus the guideline's
+    ">= 15 min of queuing is at least medium".
+      R1  road closure ("Closed")         -> high
+      R2  stated delay < 15 min           -> low
+          stated delay >= 15 min          -> at least medium
+    Replaces TomTom's magnitudeOfDelay mapping, which misgrades closures
+    (magnitude 4 -> low) and short stationary queues (-> high).
+    """
+    if event.get("source") != "tomtom_traffic":
+        return event
+    text = " ".join(str(event.get(k) or "") for k in ("raw_text", "reason", "title", "description"))
+    before = event.get("severity", "low")
+    if event.get("event_type") == "road_closure" or "Road Closure" in text or re.search(r"\bClosed\b", text):
+        sev = "high"
+    else:
+        m = _DELAY_RE.search(text)
+        if m:
+            sev = "low" if int(m.group(1)) < 15 else ("medium" if before == "low" else before)
+        else:
+            sev = before
+    if sev != before:
+        event["severity"] = sev
+        event["severity_source"] = "guideline_rule"
+    return event
+
+
 def correct_severities(events: list[dict]) -> tuple[list[dict], int]:
     """
     Apply correct_severity() to a list of events.
@@ -188,7 +224,10 @@ def correct_severities(events: list[dict]) -> tuple[list[dict], int]:
     n_changed = 0
     for ev in events:
         original = ev.get("severity", "low")
-        correct_severity(ev)
+        if TOMTOM_SEVERITY == "guideline" and ev.get("source") == "tomtom_traffic":
+            apply_guideline_rules(ev)
+        else:
+            correct_severity(ev)
         if ev.get("severity") != original:
             n_changed += 1
     return events, n_changed

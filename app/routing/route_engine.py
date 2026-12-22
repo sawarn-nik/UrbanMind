@@ -26,7 +26,11 @@ WHY PICKLE:
 import os
 import pickle
 import math
+import networkx as nx
 import osmnx as ox
+
+from routing.compact_graph import CompactGraph, nearest_node
+from routing.compact_graph import shortest_path as _compact_shortest_path
 
 from config import GRAPH_CACHE_PATH, MAX_ROUTES, MIN_ROUTE_DIVERGENCE, MAX_CONSECUTIVE_DUPES
 
@@ -46,7 +50,76 @@ GRAPH_PLACES = [
 # ── Graph loader (cached) ─────────────────────────────────────────────────────
 
 # In-process graph cache
-_GRAPH_CACHE: dict[str, object] = {}
+_GRAPH_CACHE: dict[str, object] = {}   # shared with routing.multimodal (one copy per graph)
+
+# Only these attributes are read anywhere (routing, road names, risk model).
+# Dropping the rest (shapely geometries, osmid lists, ...) cuts graph memory
+# by more than half, which keeps the server inside Render's 512 MB.
+_KEEP_EDGE_ATTRS = ("length", "name", "highway")
+_KEEP_NODE_ATTRS = ("x", "y")
+
+
+def slim_graph(graph):
+    """Drop unused node/edge attributes in place; returns the graph."""
+    if isinstance(graph, CompactGraph):
+        return graph
+    for _, _, _, d in graph.edges(keys=True, data=True):
+        for k in [k for k in d if k not in _KEEP_EDGE_ATTRS]:
+            del d[k]
+    for _, d in graph.nodes(data=True):
+        for k in [k for k in d if k not in _KEEP_NODE_ATTRS]:
+            del d[k]
+    return graph
+
+
+def compact_cache_path(nx_path: str) -> str:
+    return os.path.splitext(nx_path)[0] + ".compact.pkl"
+
+
+def load_compact_graph(nx_path: str, download):
+    """
+    Load the array-backed graph for a networkx pickle path.
+    Order: <name>.compact.pkl -> <name>.pkl (converted, then saved) -> download().
+    """
+    cpath = compact_cache_path(nx_path)
+    if os.path.exists(cpath):
+        try:
+            with open(cpath, "rb") as f:
+                g = pickle.load(f)
+            if isinstance(g, CompactGraph):
+                return g
+        except Exception as e:
+            print(f"  [Route] compact graph unreadable ({e}); rebuilding")
+    if os.path.exists(nx_path):
+        with open(nx_path, "rb") as f:
+            nxg = slim_graph(pickle.load(f))
+    else:
+        nxg = slim_graph(download())
+    g = CompactGraph(nxg)
+    del nxg
+    try:
+        with open(cpath, "wb") as f:
+            pickle.dump(g, f, protocol=pickle.HIGHEST_PROTOCOL)
+    except OSError as e:
+        print(f"  [Route] could not save {cpath}: {e}")
+    return g
+
+
+def penalised_shortest_path(graph, src, dst, penalty: dict):
+    """
+    Shortest path by length with per-edge multipliers, without copying the graph.
+    Equivalent to multiplying the "length" of every parallel edge u→v by
+    penalty[(u, v)] on a copy (what the k-alternatives loops used to do).
+    """
+    if isinstance(graph, CompactGraph):
+        return _compact_shortest_path(graph, src, dst, penalty)
+
+    def weight(u, v, keydict):
+        return min(a.get("length", 1) for a in keydict.values()) * penalty.get((u, v), 1.0)
+    try:
+        return nx.shortest_path(graph, src, dst, weight=weight)
+    except (nx.NetworkXNoPath, nx.NodeNotFound):
+        return None
 
 
 def _load_graph():
@@ -61,14 +134,10 @@ def _load_graph():
     if cache_path in _GRAPH_CACHE:
         return _GRAPH_CACHE[cache_path]
 
-    if os.path.exists(cache_path):
-        print(f"  [Route] Loading cached graph from {cache_path} ...")
-        with open(cache_path, "rb") as f:
-            graph = pickle.load(f)
-        print(f"  [Route] Graph loaded ({len(graph.nodes):,} nodes, "
-              f"{len(graph.edges):,} edges)")
-    else:
-        graph = _download_and_cache(cache_path)
+    print(f"  [Route] Loading drive graph ...")
+    graph = load_compact_graph(cache_path, lambda: _download_and_cache(cache_path))
+    print(f"  [Route] Graph loaded ({len(graph.nodes):,} nodes, "
+          f"{len(graph.edges):,} edges)")
 
     _GRAPH_CACHE[cache_path] = graph
     return graph
@@ -262,10 +331,10 @@ def get_route(source: str, destination: str):
     src_coords  = _geocode_with_context(source)
     dest_coords = _geocode_with_context(destination)
 
-    src_node  = ox.distance.nearest_nodes(graph, X=src_coords[1],  Y=src_coords[0])
-    dest_node = ox.distance.nearest_nodes(graph, X=dest_coords[1], Y=dest_coords[0])
+    src_node  = nearest_node(graph, X=src_coords[1],  Y=src_coords[0])
+    dest_node = nearest_node(graph, X=dest_coords[1], Y=dest_coords[0])
 
-    route = ox.shortest_path(graph, src_node, dest_node)
+    route = penalised_shortest_path(graph, src_node, dest_node, {})
     if route is None:
         raise ValueError(
             f"No route found between '{source}' and '{destination}'. "
@@ -332,10 +401,10 @@ def get_k_routes(source: str, destination: str, k: int = None):
         print(f"  WARNING: Source and destination are only {crow_km:.2f} km apart "
               f"as the crow flies. Check that the place names are correct.")
 
-    src_node  = ox.distance.nearest_nodes(graph, X=src_coords[1],  Y=src_coords[0])
-    dest_node = ox.distance.nearest_nodes(graph, X=dest_coords[1], Y=dest_coords[0])
+    src_node  = nearest_node(graph, X=src_coords[1],  Y=src_coords[0])
+    dest_node = nearest_node(graph, X=dest_coords[1], Y=dest_coords[0])
 
-    G = graph.copy()
+    penalty: dict = {}
     routes_raw: list[list]          = []
     seen_edge_sets: list[frozenset] = []
     consecutive_dupes = 0
@@ -349,7 +418,7 @@ def get_k_routes(source: str, destination: str, k: int = None):
                   f"{MAX_CONSECUTIVE_DUPES} consecutive attempts — stopping.")
             break
 
-        route = ox.shortest_path(G, src_node, dest_node, weight="length")
+        route = penalised_shortest_path(graph, src_node, dest_node, penalty)
         if route is None:
             break
 
@@ -361,8 +430,8 @@ def get_k_routes(source: str, destination: str, k: int = None):
         )
 
         for u, v in zip(route[:-1], route[1:]):
-            for key in G[u][v]:
-                G[u][v][key]["length"] *= PENALTY_FACTOR
+
+            penalty[(u, v)] = penalty.get((u, v), 1.0) * PENALTY_FACTOR
 
         if not is_new:
             consecutive_dupes += 1
@@ -437,10 +506,10 @@ def get_multiple_routes(source: str, destination: str, n_routes: int = None) -> 
                             dest_coords[0], dest_coords[1])
     print(f"  [Route] Straight-line distance: {crow_km:.1f} km")
 
-    src_node  = ox.distance.nearest_nodes(graph, X=src_coords[1],  Y=src_coords[0])
-    dest_node = ox.distance.nearest_nodes(graph, X=dest_coords[1], Y=dest_coords[0])
+    src_node  = nearest_node(graph, X=src_coords[1],  Y=src_coords[0])
+    dest_node = nearest_node(graph, X=dest_coords[1], Y=dest_coords[0])
 
-    G = graph.copy()
+    penalty: dict = {}
     routes_raw: list[list]          = []
     seen_edge_sets: list[frozenset] = []
     consecutive_dupes = 0
@@ -454,7 +523,7 @@ def get_multiple_routes(source: str, destination: str, n_routes: int = None) -> 
                   f"{MAX_CONSECUTIVE_DUPES} consecutive attempts — stopping.")
             break
 
-        route = ox.shortest_path(G, src_node, dest_node, weight="length")
+        route = penalised_shortest_path(graph, src_node, dest_node, penalty)
         if route is None:
             break
 
@@ -466,8 +535,8 @@ def get_multiple_routes(source: str, destination: str, n_routes: int = None) -> 
         )
 
         for u, v in zip(route[:-1], route[1:]):
-            for key in G[u][v]:
-                G[u][v][key]["length"] *= PENALTY_FACTOR
+
+            penalty[(u, v)] = penalty.get((u, v), 1.0) * PENALTY_FACTOR
 
         if not is_new:
             consecutive_dupes += 1
