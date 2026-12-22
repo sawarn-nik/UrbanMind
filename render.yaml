@@ -76,12 +76,8 @@ services:
       - key: ENABLE_NOMINATIM
         value: "true"
 
-    # Persistent disk — keeps SQLite DB across deploys and restarts
-    # Free tier includes 1 GB persistent disk
-    disk:
-      name: traffic-ai-data
-      mountPath: /data
-      sizeGB: 1
+    # No persistent disk: the free tier does not support one, and the data
+    # lives in Neon (DATABASE_URL), so nothing needs to survive a redeploy.
 
     # Health check — Render uses this to know when the app is ready
     healthCheckPath: /health
