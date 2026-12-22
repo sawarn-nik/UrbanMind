@@ -53,9 +53,23 @@ const EMPTY_HTML = `
 // ── Map init ────────────────────────────────────────────────────────────────
 const map = L.map('map', { center: [22.5726, 88.3639], zoom: 13, zoomControl: false });
 L.control.zoom({ position: 'bottomleft' }).addTo(map);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  attribution: '© OpenStreetMap', maxZoom: 19
-}).addTo(map);
+const BASE_MAPS = {
+  'Muted': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap', maxZoom: 19, className: 'basemap-muted' }),
+  'Standard': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap', maxZoom: 19 }),
+};
+BASE_MAPS.Muted.addTo(map);
+L.control.layers(BASE_MAPS, null, { position: 'bottomleft' }).addTo(map);
+
+// Panes so transit always sits above the base map and below routes/markers
+map.createPane('transit');  map.getPane('transit').style.zIndex = 380;
+map.createPane('stations'); map.getPane('stations').style.zIndex = 390;
+
+function busStopIcon(size = 12) {
+  return L.divIcon({ className: '', iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+    html: `<div class="bus-stop" style="width:${size}px;height:${size}px"></div>` });
+}
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const ROUTE_PALETTE = ['#1a73e8', '#ea4335', '#fbbc04', '#34a853', '#9c27b0'];
@@ -509,18 +523,22 @@ function drawMetroOverlay(geojson) {
   geojson.features.forEach(f => {
     if (f.geometry.type === 'LineString') {
       const color = f.properties.color || '#9c27b0';
-      const layer = L.geoJSON(f, {
-        style: { color, weight: 4, opacity: 0.85, dashArray: null }
+      const casing = L.geoJSON(f, { pane: 'transit', interactive: false,
+        style: { color: '#ffffff', weight: 9, opacity: 0.95, lineCap: 'round', lineJoin: 'round' }
       }).addTo(map);
-      layer.bindTooltip(f.properties.name, { permanent: false });
-      overlayLayers.push(layer);
+      const layer = L.geoJSON(f, { pane: 'transit',
+        style: { color, weight: 5, opacity: 1, lineCap: 'round', lineJoin: 'round' }
+      }).addTo(map);
+      layer.bindTooltip(f.properties.name, { sticky: true });
+      overlayLayers.push(casing, layer);
     } else if (f.geometry.type === 'Point') {
       const [lon, lat] = f.geometry.coordinates;
       const color = f.properties.color || '#9c27b0';
-      const mk = L.circleMarker([lat, lon], {
-        radius: 5, color: '#fff', weight: 1.5,
-        fillColor: color, fillOpacity: 1,
+      const mk = L.circleMarker([lat, lon], { pane: 'stations',
+        radius: 5, color, weight: 3,
+        fillColor: '#ffffff', fillOpacity: 1,
       }).addTo(map);
+      mk.bindTooltip(f.properties.name, { direction: 'top', offset: [0, -6] });
 
       // Click station → fetch next trains
       const stnName = f.properties.name;
@@ -629,10 +647,11 @@ async function loadBusOverlay() {
 
 // Route-type colour palette for bus lines on the map
 const BUS_TYPE_COLOR = {
-  'AC':         '#1a73e8',   // blue
-  'Government': '#34a853',   // green
-  'Non-AC':     '#FF5722',   // deep orange
-  'Mini':       '#9c27b0',   // purple
+  // Chosen to avoid the metro line colours (blue, green, purple, orange, yellow)
+  'AC':         '#0f766e',   // teal
+  'Government': '#334155',   // slate
+  'Non-AC':     '#b45309',   // brown
+  'Mini':       '#db2777',   // pink
 };
 
 function drawBusOverlay(data) {
@@ -647,11 +666,14 @@ function drawBusOverlay(data) {
     const color = BUS_TYPE_COLOR[route.route_type] || '#FF5722';
     // coords are [lon, lat] — L.geoJSON expects [lat, lon], convert
     const latlngs = route.coords.map(([lon, lat]) => [lat, lon]);
-    const line = L.polyline(latlngs, {
+    busOverlayLayers.push(L.polyline(latlngs, { pane: 'transit', interactive: false,
+      color: '#ffffff', weight: 7, opacity: 0.9, lineCap: 'round' }).addTo(map));
+    const line = L.polyline(latlngs, { pane: 'transit',
       color,
-      weight:    3,
-      opacity:   0.55,
-      dashArray: '6 4',
+      weight:    4,
+      opacity:   0.9,
+      dashArray: '8 6',
+      lineCap:   'round',
     }).addTo(map);
     line.bindTooltip(
       `<b>${route.route_name}</b><br>${route.num_stops} stops`,
@@ -662,13 +684,8 @@ function drawBusOverlay(data) {
 
   // ── Draw stop circle-markers (small orange dots with popup) ───────────────
   stops.forEach(stop => {
-    const mk = L.circleMarker([stop.lat, stop.lon], {
-      radius:      5,
-      color:       '#fff',
-      weight:      1.5,
-      fillColor:   '#FF5722',
-      fillOpacity: 0.9,
-    }).addTo(map);
+    const mk = L.marker([stop.lat, stop.lon], { pane: 'stations', icon: busStopIcon(12) }).addTo(map);
+    mk.bindTooltip(stop.name, { direction: 'top', offset: [0, -6] });
 
     // Find which routes serve this stop for the popup
     const servingRoutes = routes
@@ -798,10 +815,7 @@ function drawBusStopsOnly(stops) {
   if (!stops || !_busNetwork) return;
   const routes = _busNetwork.routes || [];
   stops.forEach(stop => {
-    const mk = L.circleMarker([stop.lat, stop.lon], {
-      radius: 4, color: '#fff', weight: 1.2,
-      fillColor: '#FF5722', fillOpacity: 0.85,
-    }).addTo(map);
+    const mk = L.marker([stop.lat, stop.lon], { pane: 'stations', icon: busStopIcon(10) }).addTo(map);
     const servingRoutes = routes
       .filter(r => r.stops.some(s => s.stop_id === stop.stop_id))
       .map(r => `<div style="font-size:11px;color:#555;margin-top:2px">

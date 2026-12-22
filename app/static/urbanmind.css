@@ -178,4 +178,11 @@ html, body { font-family: "Inter", "Segoe UI", Roboto, Arial, sans-serif; color:
 
 /* Keep the zone legend clear of the right panel */
 .zone-legend { right: 412px; bottom: 16px; z-index: 50; }
-.map-legend { bottom: 16px; }
+.map-legend { bottom: 16px; left: 62px; }
+
+/* ── Transit symbols: distinct from incidents (round, coloured) ── */
+.bus-stop { background: #1e293b; border: 2px solid #fff; border-radius: 3px;
+  box-shadow: 0 0 0 1px rgba(15,23,42,.35); }
+.leaflet-control-layers { border-radius: 10px !important; border: 1px solid var(--um-line) !important;
+  box-shadow: var(--um-shadow) !important; font-family: inherit; }
+.basemap-muted { filter: grayscale(1) brightness(1.14) contrast(0.78); }
