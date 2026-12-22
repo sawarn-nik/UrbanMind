@@ -1922,7 +1922,7 @@ function renderIncidents() {
   const list = _incFilter === 'all' ? all : all.filter(e => e.severity === _incFilter);
   const win = _incidents && _incidents.window_hours;
   let html = `
-    <div class="inc-head"><div class="sec-lbl" style="margin:0">Last ${win || 3} h · ${all.length} incidents</div>
+    <div class="inc-head"><div class="sec-lbl" style="margin:0">${esc(windowText(_incidents || {}, win))} · ${all.length} incidents</div>
       <span class="src-tag">${esc(_ageText(_incidents && _incidents.latest_fetched_at))}</span></div>
     <div class="inc-summary">
       <div class="inc-stat high"><div class="v">${c.high}</div><div class="k">High</div></div>
@@ -1975,6 +1975,19 @@ function _ageText(iso) {
   return `updated ${Math.round(m / 1440)} days ago`;
 }
 let _status = null;
+function _parseIso(iso) { return Date.parse(/Z|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + 'Z'); }
+function _fmtIST(iso) {
+  return new Date(_parseIso(iso)).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata',
+    day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+}
+// "in the last 3 h" only when the newest report is recent; otherwise name the real window.
+function windowText(info, fallbackHours) {
+  const h = info.window_hours || fallbackHours || 3;
+  const iso = info.latest_fetched_at;
+  if (!iso) return `last ${h} h`;
+  const ageH = (Date.now() - _parseIso(iso)) / 3600000;
+  return ageH <= h ? `last ${h} h` : `${h} h up to ${_fmtIST(iso)} IST`;
+}
 function _setFreshness(info) {
   const dot = document.getElementById('fresh-dot');
   const iso = info && info.latest_fetched_at;
@@ -1989,9 +2002,10 @@ async function loadStatus() {
     _status = await res.json();
     const d = _status.data || {};
     _setFreshness(d);
-    const n = d.n_events != null ? `${d.n_events} incidents in last ${d.window_hours || _status.event_window_hours} h` : 'live data';
-    const age = _ageText(d.latest_fetched_at);
-    setStatus(`${n}${age ? ' · ' + age : ''}`);
+    const stale = d.latest_fetched_at && (Date.now() - _parseIso(d.latest_fetched_at)) / 3600000 > 2;
+    const n = d.n_events != null ? `${d.n_events} incidents · ${windowText(d, _status.event_window_hours)}` : 'live data';
+    setStatus(stale ? `${n} · data is ${_ageText(d.latest_fetched_at).replace('updated ', '').replace(' ago', ' old')}`
+                    : `${n} · ${_ageText(d.latest_fetched_at) || 'live'}`);
   } catch (e) {
     setStatus('Ready');
   }
@@ -2021,7 +2035,7 @@ function renderAbout() {
       <dt>Scoring</dt><dd>${esc(s.scoring_mode || '—')} · ${esc((s.risk_objective || '').toUpperCase())}</dd>
       <dt>Incidents</dt><dd>${esc(s.event_source === 'db' ? 'stored feed' : (s.event_source || '—'))}, last ${esc(s.event_window_hours || '—')} h</dd>
       <dt>Sources</dt><dd>${esc(by)}</dd>
-      <dt>Latest report</dt><dd>${esc(_ageText(d.latest_fetched_at) || '—')}</dd>
+      <dt>Latest report</dt><dd>${d.latest_fetched_at ? esc(_fmtIST(d.latest_fetched_at) + ' IST (' + _ageText(d.latest_fetched_at).replace('updated ', '') + ')') : '—'}</dd>
     </dl>
     <h4>Limits</h4>
     <p>Incident reports are sparse and can lag reality by up to an hour. Bus and metro times come from timetables and are not adjusted for incidents. Treat times as estimates.</p>
