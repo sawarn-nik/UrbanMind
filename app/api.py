@@ -1107,24 +1107,24 @@ def _bayesian_route_block(route_data: dict, route_events: list[dict],
 
 
 def _explanation_text(exp: dict, scored: list[dict]) -> str:
-    """Template sentence built only from fields of the faithful explanation."""
+    """Template sentences built only from fields of the faithful explanation."""
     best = exp["best_route"]
-    label = scored[best].get("label") or f"Route {best + 1}"
+    lab = lambda i: (scored[i].get("label") or f"Route {i + 1}").replace("Best · ", "")
     decisive = [e for e in exp["evidence"] if e["decisive"]]
-    parts = [f"{label} is recommended"]
     if decisive:
         e = decisive[0]
-        alt = scored[e["best_without"]].get("label") or f"Route {e['best_without'] + 1}"
-        parts.append(f"because of a reported {e['event_type'].replace('_', ' ')} on "
-                     f"{e['road'].title()} ({e['severity']}, {e['reports']} report(s)); "
-                     f"without it, {alt} would be chosen")
+        out = (f"{lab(best)} is recommended because of a reported "
+               f"{e['event_type'].replace('_', ' ')} on {e['road'].title()} "
+               f"({e['severity']}, {e['reports']} report{'s' if e['reports'] != 1 else ''}). "
+               f"Without it, {lab(e['best_without'])} would be chosen.")
     elif exp["evidence"]:
-        parts.append("on travel time; reported events changed route risk but did not change the choice")
+        out = (f"{lab(best)} is recommended on travel time. Reported incidents add risk "
+               f"to some routes but do not change the choice.")
     else:
-        parts.append("on travel time; no reported events affect the candidate routes")
+        out = f"{lab(best)} is recommended on travel time. No reported incidents affect these routes."
     if exp.get("weather_decisive"):
-        parts.append("current weather conditions also changed the choice")
-    return "; ".join(parts) + "."
+        out += " Current weather also changed the choice."
+    return out
 
 
 def _pick_best_route(scored: list[dict]) -> int:
@@ -1737,10 +1737,8 @@ def status():
 # ── Serve frontend ─────────────────────────────────────────────────────────────
 
 # Suppress browser auto-requests for favicon/apple-touch-icon
-_FAVICON_SVG = (
-    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
-    b'<text y=".9em" font-size="90">\xf0\x9f\x9a\xa6</text></svg>'  # 🚦
-)
+with open(os.path.join(_STATIC_DIR, "logo.svg"), "rb") as _f:
+    _FAVICON_SVG = _f.read()
 
 @app.get("/favicon.ico", include_in_schema=False)
 @app.get("/apple-touch-icon.png", include_in_schema=False)

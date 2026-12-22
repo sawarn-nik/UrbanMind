@@ -1,6 +1,54 @@
 // ======================================================
-// Kolkata Traffic AI — Frontend Logic
+// UrbanMind — frontend
+// Risk-aware multimodal routing for Kolkata (Bayesian risk model, CVaR,
+// counterfactual explanations). Talks to app/api.py.
 // ======================================================
+
+// ── Icons (inline SVG, stroke = currentColor) ───────────────────────────────
+const _P = {
+  drive:  '<path d="M5 17h14M6 17v2M18 17v2M4 13l2-6h12l2 6v4H4z"/><circle cx="8" cy="14" r="1"/><circle cx="16" cy="14" r="1"/>',
+  walk:   '<circle cx="13" cy="4" r="2"/><path d="M9 21l2-6 3 3v3M10 9l3-1 3 4 3 1M11 15l-1-6-3 2-1 3"/>',
+  bike:   '<circle cx="6" cy="16" r="3.5"/><circle cx="18" cy="16" r="3.5"/><path d="M6 16l4-7h5l3 7M10 9l2 7M13 5h3"/>',
+  metro:  '<rect x="6" y="3" width="12" height="14" rx="3"/><path d="M6 11h12M9 17l-2 4M15 17l2 4"/><circle cx="9" cy="14" r=".8"/><circle cx="15" cy="14" r=".8"/>',
+  bus:    '<rect x="4" y="4" width="16" height="13" rx="2"/><path d="M4 11h16M7 17v3M17 17v3"/><circle cx="8" cy="14" r=".8"/><circle cx="16" cy="14" r=".8"/>',
+  swap:   '<path d="M7 4v16M7 4L4 7M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3"/>',
+  route:  '<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h7a3.5 3.5 0 000-7H9a3.5 3.5 0 010-7h7"/>',
+  pin:    '<path d="M12 21s-6-5.3-6-11a6 6 0 0112 0c0 5.7-6 11-6 11z"/><circle cx="12" cy="10" r="2"/>',
+  alert:  '<path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/>',
+  check:  '<path d="M5 12l5 5L20 7"/>',
+  info:   '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+  clock:  '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  spark:  '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
+  accident:     '<path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/>',
+  congestion:   '<path d="M5 17h14M4 13l2-6h12l2 6v4H4z"/>',
+  road_closure: '<circle cx="12" cy="12" r="9"/><path d="M7 12h10"/>',
+  construction: '<path d="M3 20h18M6 20l4-14h4l4 14M8 13h8"/>',
+  protest:      '<path d="M7 21V4M7 4h10l-2 4 2 4H7"/>',
+  weather:      '<path d="M7 15a4 4 0 010-8 5 5 0 019.6 1.5A3.5 3.5 0 0117 15z"/><path d="M8 18l-1 2M12 18l-1 2M16 18l-1 2"/>',
+  waterlogging: '<path d="M12 3s6 7 6 11a6 6 0 01-12 0c0-4 6-11 6-11z"/>',
+  vip_movement: '<path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.5 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/>',
+  metro_disruption: '<rect x="6" y="3" width="12" height="14" rx="3"/><path d="M6 11h12M9 17l-2 4M15 17l2 4"/>',
+  train_delay:  '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  transport_strike: '<path d="M7 21V4M7 4h10l-2 4 2 4H7"/>',
+  diversion:    '<path d="M6 20V10a4 4 0 014-4h8M14 2l4 4-4 4"/>',
+};
+function icon(name, cls = '') {
+  const p = _P[name] || _P.alert;
+  return `<span class="ico ${cls}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg></span>`;
+}
+function _fillIcons(root = document) {
+  root.querySelectorAll('[data-icon]').forEach(el => { el.outerHTML = icon(el.dataset.icon, el.className.replace('ico','').trim()); });
+}
+function esc(t) { return String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+const SOURCE_LABEL = { tomtom_traffic: 'TomTom live traffic', newsapi: 'NewsAPI', rss_kolkata_desk: 'Kolkata city news', rss_news: 'Google News', weather: 'Weather' };
+function sourceLabel(s) { return SOURCE_LABEL[s] || (s || '').replace(/_/g, ' '); }
+const EMPTY_HTML = `
+  <div class="empty-state">
+    <div class="empty-ico">${icon('route', 'ico-lg')}</div>
+    <p class="empty-title">Plan a trip</p>
+    <p>Choose a start and destination, then press <strong>Find routes</strong>.
+       Routes are ranked by expected delay from current incident reports.</p>
+  </div>`;
 
 // ── Map init ────────────────────────────────────────────────────────────────
 const map = L.map('map', { center: [22.5726, 88.3639], zoom: 13, zoomControl: false });
@@ -58,8 +106,8 @@ function _validateModes(modes) {
   if (s.size === 1) return null;
   if (s.size === 2) {
     if (s.has('metro')) return null;                          // metro + anything
-    if (s.has('walk') && s.has('bus')) return null;          // walk + bus ✅
-    if (s.has('bike') && s.has('bus')) return null;          // bike + bus ✅
+    if (s.has('walk') && s.has('bus')) return null;          // walk + bus ok
+    if (s.has('bike') && s.has('bus')) return null;          // bike + bus ok
     if (s.has('bus')) return 'Bus can only be combined with Walk or Bike';
     return 'Two-mode combos must include Metro, or use Walk/Bike + Bus';
   }
@@ -98,11 +146,7 @@ function toggleMode(mode) {
       clearBusOverlay();
       document.getElementById('bus-legend').style.display = 'none';
       document.getElementById('map-legend').style.display = '';
-      document.getElementById('panel').innerHTML = `
-        <div class="empty-state">
-          <div class="icon">🗺️</div>
-          <p>Choose your start and end points.<br>AI traffic routes appear here.</p>
-        </div>`;
+      document.getElementById('panel').innerHTML = EMPTY_HTML;
     }
 
     _syncPlaceholders(_resolveDisplayMode());
@@ -161,11 +205,7 @@ function toggleMode(mode) {
     clearBusOverlay();
     document.getElementById('bus-legend').style.display  = 'none';
     document.getElementById('map-legend').style.display  = '';
-    document.getElementById('panel').innerHTML = `
-      <div class="empty-state">
-        <div class="icon">🗺️</div>
-        <p>Choose your start and end points.<br>AI traffic routes appear here.</p>
-      </div>`;
+    document.getElementById('panel').innerHTML = EMPTY_HTML;
   }
 
   _syncPlaceholders(_resolveDisplayMode());
@@ -237,10 +277,9 @@ async function loadLocations() {
     _allLocations  = data.locations      || [];
     _metroStations = data.metro_stations || [];
     _busStops      = data.bus_stops      || [];
-    console.log(`[locations] ${_allLocations.length} localities, ${_metroStations.length} metro stations, ${_busStops.length} bus stops loaded`);
     _syncPlaceholders(currentMode);
   } catch(e) {
-    console.error('[locations] fetch failed:', e);
+    toast('Could not load locations — is the server running?');
     toast('Unable to load locations');
   }
 }
@@ -273,17 +312,17 @@ function _buildOptions(mode) {
   if (!pureMetro) {
     // Localities group
     const localityLabel = isBus
-      ? '📍 Kolkata Localities & Bus Stops'
+      ? 'Kolkata localities & bus stops'
       : isCombo
-        ? '📍 Kolkata Localities & Metro Stations'
-        : '📍 Kolkata Localities';
+        ? 'Kolkata localities & metro stations'
+        : 'Kolkata localities';
     opts.push({ _group: localityLabel });
     _allLocations.forEach(l => opts.push({ name: l.name, desc: l.desc, type: 'locality' }));
   }
 
   // Bus stops — only shown in bus mode
   if (isBus && _busStops.length) {
-    opts.push({ _group: '🚌 Bus Stops' });
+    opts.push({ _group: 'Bus stops' });
     _busStops.forEach(s => opts.push({
       name:  s.name,
       desc:  s.desc || 'Bus stop',
@@ -295,11 +334,11 @@ function _buildOptions(mode) {
   // Metro stations grouped by line — shown for metro / combo modes
   if (!isBus) {
     const LINE_META = {
-      blue:   { label: '🔵 Blue Line (North-South)',              color: '#2196F3' },
-      green:  { label: '🟢 Green Line (East-West)',               color: '#4CAF50' },
-      purple: { label: '🟣 Purple Line (Joka-Majerhat)',          color: '#9C27B0' },
-      orange: { label: '🟠 Orange Line (Kavi Subhash-Beleghata)', color: '#FF9800' },
-      yellow: { label: '🟡 Yellow Line (Noapara-Jai Hind)',       color: '#FFC107' },
+      blue:   { label: 'Blue line (North-South)',              color: '#2196F3' },
+      green:  { label: 'Green line (East-West)',               color: '#4CAF50' },
+      purple: { label: 'Purple line (Joka-Majerhat)',          color: '#9C27B0' },
+      orange: { label: 'Orange line (Kavi Subhash-Beleghata)', color: '#FF9800' },
+      yellow: { label: 'Yellow line (Noapara-Jai Hind)',       color: '#FFC107' },
     };
     const lineOrder = ['blue', 'green', 'purple', 'orange', 'yellow'];
 
@@ -336,7 +375,7 @@ function _renderDropdown(which, query) {
     const loading = document.createElement('div');
     loading.className = 'loc-opt';
     loading.style.color = '#9aa0a6';
-    loading.innerHTML = '<span class="loc-opt-pin">⏳</span><span>Loading locations…</span>';
+    loading.innerHTML = '<span>Loading locations…</span>';
     dd.appendChild(loading);
     return;
   }
@@ -375,7 +414,7 @@ function _renderDropdown(which, query) {
         <span>${opt.name}</span>`;
     } else {
       row.innerHTML = `
-        <span class="loc-opt-pin">📍</span>
+        <span class="loc-opt-pin">${icon('pin')}</span>
         <span>${opt.name}</span>`;
     }
 
@@ -461,7 +500,7 @@ async function loadMetroOverlay() {
     drawMetroOverlay(data);
     document.getElementById('map-legend').classList.add('visible');
   } catch (e) {
-    console.warn('Metro overlay failed:', e);
+    /* metro overlay is optional */
   }
 }
 
@@ -511,13 +550,13 @@ function drawMetroOverlay(geojson) {
           if (!res.ok) {
             // 404 = no trains at this station right now
             const err = await res.json().catch(() => ({}));
-            div.innerHTML = `<div style="color:#e37400;font-size:11px">⚠ ${err.detail || 'No service now'}</div>`;
+            div.innerHTML = `<div style="color:#e37400;font-size:11px">${err.detail || 'No service now'}</div>`;
             return;
           }
 
           const data = await res.json();
           if (!data.trains || data.trains.length === 0) {
-            div.innerHTML = '<div style="color:#e37400;font-size:11px">⚠ No trains running now</div>';
+            div.innerHTML = '<div style="color:#e37400;font-size:11px">No trains running now</div>';
             return;
           }
 
@@ -583,7 +622,7 @@ async function loadBusOverlay() {
     drawBusOverlay(data);
     renderBusNetworkPanel(data);
   } catch (e) {
-    console.warn('[bus] overlay failed:', e);
+    /* bus overlay is optional */
     renderBusNetworkPanel({ routes: [], stops: [], error: true });
   }
 }
@@ -615,7 +654,7 @@ function drawBusOverlay(data) {
       dashArray: '6 4',
     }).addTo(map);
     line.bindTooltip(
-      `<b>🚌 ${route.route_name}</b><br>${route.num_stops} stops`,
+      `<b>${route.route_name}</b><br>${route.num_stops} stops`,
       { sticky: true }
     );
     busOverlayLayers.push(line);
@@ -665,7 +704,7 @@ function renderBusNetworkPanel(data) {
   if (!data) {
     // Loading skeleton
     panel.innerHTML = `
-      <div class="sec-lbl">🚌 Bus Network</div>
+      <div class="sec-lbl">Bus network</div>
       <div class="loading-row">
         <div class="spinner"></div>
         <span>Loading bus routes &amp; stops…</span>
@@ -675,8 +714,8 @@ function renderBusNetworkPanel(data) {
 
   if (data.error || !data.routes) {
     panel.innerHTML = `
-      <div class="sec-lbl">🚌 Bus Network</div>
-      <div class="empty-state"><div class="icon">⚠️</div>
+      <div class="sec-lbl">Bus network</div>
+      <div class="empty-state"><div class="empty-ico">${icon('alert','ico-lg')}</div>
         <p>Could not load bus network data.</p></div>`;
     return;
   }
@@ -694,7 +733,7 @@ function renderBusNetworkPanel(data) {
     </span>`;
 
   let html = `
-  <div class="sec-lbl">🚌 Kolkata Bus Network</div>
+  <div class="sec-lbl">Kolkata bus network</div>
   <div style="font-size:11px;color:#9aa0a6;padding:0 12px 10px">
     ${routes.length} routes · ${stops.length} stops — tap a route to see stops
   </div>`;
@@ -709,7 +748,7 @@ function renderBusNetworkPanel(data) {
     html += `
     <div class="route-card" style="cursor:pointer" onclick="toggleBusRouteDetail('${detailId}', ${ri})">
       <div class="rc-top">
-        <div class="rc-num" style="background:${color};color:#fff;font-size:10px;min-width:28px">🚌</div>
+        <div class="rc-num" style="background:${color};color:#fff;font-size:10px;min-width:28px">${icon('bus')}</div>
         <div class="rc-title">
           <div class="rc-label" style="font-size:12px">${route.route_name}</div>
           <div class="rc-subtitle">${firstStop} → ${lastStop}</div>
@@ -804,7 +843,8 @@ async function go() {
   if (src === dst)  { toast('Source and destination cannot be the same'); return; }
   if (selectedModes.size === 0) { toast('Select at least one transport mode'); return; }
 
-  setBtn(true, 'Loading…');
+  setBtn(true, 'Finding routes…');
+  showTab('routes');
   setStatus(`Computing ${currentMode} routes…`);
   clearMap();
   disruptionsLoaded  = false;
@@ -830,7 +870,7 @@ async function go() {
     if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Routing failed'); }
     routeData = await res.json();
   } catch (e) {
-    toast(e.message); setBtn(false, 'Get Routes'); renderError(e.message); return;
+    toast(e.message); setBtn(false, 'Find routes'); renderError(e.message); return;
   }
 
   currentRoutes = routeData.routes;
@@ -838,7 +878,7 @@ async function go() {
 
   drawRoutes(routeData);
   renderPanel(currentRoutes, [], false, null, src, dst);
-  setBtn(false, 'Get Routes');
+  setBtn(false, 'Find routes');
 
   const isMetroCombo = selectedModes.has('metro') && selectedModes.size > 1;
 
@@ -875,14 +915,16 @@ async function go() {
     const data = await res.json();
 
     currentRoutes      = data.routes || currentRoutes;
-    activeIdx          = Math.max(0, currentRoutes.findIndex(r => r.is_best));
     lastDisruptionData = data;
     disruptionsLoaded  = true;
+    _applyPreference();
+    activeIdx          = Math.max(0, currentRoutes.findIndex(r => r.is_best));
+    if (data.data) _setFreshness(data.data);
 
     updateRouteColors(currentRoutes);
     drawMarkers(data.markers || []);
     renderPanel(currentRoutes, data.markers || [], true, data.city_weather, src, dst);
-    setStatus(`${src} → ${dst} · ${data.recent_events || 0} disruptions`);
+    setStatus(`${src} → ${dst} · ${data.recent_events || 0} incident${data.recent_events === 1 ? '' : 's'} considered`);
   } catch (e) {
     toast('Disruption analysis failed: ' + e.message);
     setStatus(`${src} → ${dst} · Routes shown`);
@@ -950,8 +992,8 @@ function drawRoutes(data) {
   });
 
   const sc = data.src_coords, dc = data.dst_coords;
-  if (sc) pinLayers.push(L.marker([sc[0], sc[1]], { icon: pin('🟢') }).addTo(map).bindPopup(`<b>Start</b><br>${data.source}`));
-  if (dc) pinLayers.push(L.marker([dc[0], dc[1]], { icon: pin('🔴') }).addTo(map).bindPopup(`<b>End</b><br>${data.destination}`));
+  if (sc) pinLayers.push(L.marker([sc[0], sc[1]], { icon: pin('#0f3d56') }).addTo(map).bindPopup(`<b>Start</b><br>${data.source}`));
+  if (dc) pinLayers.push(L.marker([dc[0], dc[1]], { icon: pin('#f59e0b') }).addTo(map).bindPopup(`<b>End</b><br>${data.destination}`));
 
   if (routeLayers[activeIdx]) {
     // paddingTopLeft: leave room for search card (left) + some top margin
@@ -1048,7 +1090,7 @@ function drawMarkers(markers) {
 
     zone.bindTooltip(
       `<b style="color:${zc.fill}">${sev.toUpperCase()} — ${m.event_type.replace(/_/g,' ')}</b><br>` +
-      `📍 ${m.location}`,
+      `${esc(m.location)}`,
       { sticky: true, opacity: 0.95 }
     );
     zoneLayers.push(zone);
@@ -1058,11 +1100,7 @@ function drawMarkers(markers) {
   withCoords.forEach(m => {
     const sev  = m.severity || 'low';
     const zc   = ZONE_COLOR[sev] || ZONE_COLOR.low;
-    const icon = { accident:'💥', congestion:'🚗', road_closure:'🚧',
-                   construction:'🏗️', protest:'✊', weather:'🌧️',
-                   waterlogging:'💧', vip_movement:'🚨', metro_disruption:'🚇',
-                   train_delay:'🚂', transport_strike:'✋', diversion:'↪️' };
-    const emoji = icon[m.event_type] || '⚠️';
+    const emoji = icon(m.event_type);
 
     // Pulse ring for high severity
     if (sev === 'high') {
@@ -1077,26 +1115,14 @@ function drawMarkers(markers) {
     // Emoji icon marker
     const mk = L.marker([m.lat, m.lon], {
       icon: L.divIcon({
-        html: `
-          <div style="
-            background:${zc.fill};
-            border:2px solid ${zc.stroke};
-            border-radius:50%;
-            width:28px;height:28px;
-            display:flex;align-items:center;justify-content:center;
-            font-size:14px;
-            box-shadow:0 2px 6px rgba(0,0,0,0.35);
-            cursor:pointer;
-          ">${emoji}</div>`,
+        html: `<div class="um-marker" style="background:${zc.fill}">${emoji}</div>`,
         className: '',
-        iconSize:   [28, 28],
-        iconAnchor: [14, 14],
+        iconSize:   [26, 26],
+        iconAnchor: [13, 13],
       }),
     }).addTo(map);
 
-    const srcLabel = m.source === 'tomtom_traffic' ? '📡 TomTom Live'
-                   : m.source === 'newsapi'         ? '📰 NewsAPI'
-                   :                                  '📡 RSS';
+    const srcLabel = sourceLabel(m.source);
     const dur = m.duration ? ` · ${m.duration}` : '';
     const urlLink = m.tomtom_url
       ? `<br><a href="${m.tomtom_url}" target="_blank" style="font-size:10px;color:#1a73e8">View on TomTom ↗</a>`
@@ -1105,10 +1131,10 @@ function drawMarkers(markers) {
     mk.bindPopup(`
       <div style="min-width:180px">
         <div style="font-weight:700;color:${zc.fill};margin-bottom:4px">
-          ${emoji} ${m.event_type.replace(/_/g,' ').toUpperCase()}
+          ${m.event_type.replace(/_/g,' ').toUpperCase()}
           ${m.is_future ? ' <span style="background:#e8f0fe;color:#1a73e8;padding:1px 5px;border-radius:8px;font-size:10px">Upcoming</span>' : ''}
         </div>
-        <div style="font-size:12px;margin-bottom:3px">📍 <b>${m.location}</b></div>
+        <div style="font-size:12px;margin-bottom:3px"><b>${esc(m.location)}</b></div>
         <div style="font-size:12px;color:#3c4043;margin-bottom:5px">${m.reason}</div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <span style="background:${zc.fill}22;color:${zc.fill};padding:2px 7px;border-radius:10px;font-size:10px;font-weight:600">
@@ -1130,10 +1156,9 @@ function drawMarkers(markers) {
 // ── Mode label helper — builds a human-readable label from selectedModes ──────
 function _getModeLabel() {
   const modes = [...selectedModes];
-  const ICON = { drive: '🚗', walk: '🚶', bike: '🚲', metro: '🚇', bus: '🚌' };
   const NAME = { drive: 'Drive', walk: 'Walk', bike: 'Bike', metro: 'Metro', bus: 'Bus' };
-  if (modes.length === 1) return `${ICON[modes[0]] || ''} ${NAME[modes[0]] || modes[0]}`.trim();
-  return modes.map(m => `${ICON[m] || ''}${NAME[m] || m}`).join('+');
+  if (modes.length === 1) return NAME[modes[0]] || modes[0];
+  return modes.map(m => NAME[m] || m).join(' + ');
 }
 
 // ── Panel rendering ───────────────────────────────────────────────────────────
@@ -1149,7 +1174,7 @@ function renderLoading(src, dst, mode) {
 
 function renderError(msg) {
   document.getElementById('panel').innerHTML = `
-    <div class="empty-state"><div class="icon">⚠️</div><p>${msg}</p></div>`;
+    <div class="empty-state"><div class="empty-ico">${icon('alert','ico-lg')}</div><p class="empty-title">Something went wrong</p><p>${esc(msg)}</p></div>`;
 }
 
 function renderPanel(routes, markers, ready, weather, src, dst) {
@@ -1164,7 +1189,10 @@ function renderPanel(routes, markers, ready, weather, src, dst) {
     ? ''
     : ' <span style="font-size:10px;font-weight:400;text-transform:none;letter-spacing:0;color:#9aa0a6">— analysing…</span>';
 
-  html += `<div class="sec-lbl">${mLabel} Routes (${routes.length})${note}</div>`;
+  if (ready && lastDisruptionData && lastDisruptionData.explanation) {
+    html += buildWhyBox(lastDisruptionData.explanation, routes);
+  }
+  html += `<div class="sec-lbl">${mLabel} routes (${routes.length})${note}</div>`;
 
   routes.forEach((r, i) => {
     html += buildRouteCard(r, i, ready, markers, mode);
@@ -1181,7 +1209,7 @@ function renderPanel(routes, markers, ready, weather, src, dst) {
     <div class="divider"></div>
     <div class="loading-row">
       <div class="spinner"></div>
-      <span>Fetching TomTom, news &amp; running AI analysis…</span>
+      <span>Scoring routes against current incident reports…</span>
     </div>`;
   }
 
@@ -1213,31 +1241,31 @@ function buildRouteCard(r, i, ready, markers, mode) {
     ? (mode.includes('bike') ? 'Bike' : 'Walk')
     : null;
   if (isPureMetro) {
-    evtClass = 'ok'; evtIcon = '✓';
+    evtClass = 'ok'; evtIcon = icon('check');
     evtText  = 'Metro route';
   } else if (isFeederBus) {
-    evtClass = 'ok'; evtIcon = '✓';
+    evtClass = 'ok'; evtIcon = icon('check');
     evtText  = `${feederLabel} + Bus route`;
   } else if (isPureBus) {
-    evtClass = 'ok'; evtIcon = '✓';
+    evtClass = 'ok'; evtIcon = icon('check');
     evtText  = 'Bus route';
   } else if (mode === 'walk') {
-    evtClass = 'ok'; evtIcon = '✓'; evtText = 'Walking route';
+    evtClass = 'ok'; evtIcon = icon('check'); evtText = 'Walking route';
   } else if (!ready) {
-    evtIcon = '⏳'; evtText = 'Analysing…';
+    evtIcon = icon('clock'); evtText = 'Analysing…';
   } else if (evtCount === 0) {
-    evtClass = 'ok'; evtIcon = '✓'; evtText = 'No disruptions';
+    evtClass = 'ok'; evtIcon = icon('check'); evtText = 'No disruptions';
   } else if (riskLevel === 'HIGH' || riskLevel === 'CRITICAL') {
     const specific = r.route_specific_events || 0;
     const area     = r.area_wide_events || 0;
-    evtClass = 'critical'; evtIcon = '⛔';
+    evtClass = 'critical'; evtIcon = icon('alert');
     evtText  = specific > 0
       ? `${specific} on route · ${area} area-wide`
       : `${evtCount} disruption${evtCount > 1 ? 's' : ''}`;
   } else {
     const specific = r.route_specific_events || 0;
     const area     = r.area_wide_events || 0;
-    evtClass = 'warn'; evtIcon = '⚠';
+    evtClass = 'warn'; evtIcon = icon('alert');
     evtText  = specific > 0
       ? `${specific} on route · ${area} area-wide`
       : `${evtCount} disruption${evtCount > 1 ? 's' : ''}`;
@@ -1282,17 +1310,18 @@ function buildRouteCard(r, i, ready, markers, mode) {
         <div class="rc-label">${displayLabel}</div>
         <div class="rc-subtitle">${subtitle}</div>
       </div>
-      ${isBest ? '<div class="best-badge">Best</div>' : ''}
+      ${isBest ? `<div class="best-badge">${_pref === 'fastest' ? 'Fastest' : 'Recommended'}</div>` : ''}
       ${(ready && riskLevel && !isPureMetro && !isPureBus)
         ? `<div class="risk-pill" style="background:${riskColor}18;color:${riskColor}">${riskLevel}</div>`
         : ''}
     </div>
 
+    ${(ready && r.bayes) ? buildTimes(r, routes_maxBad()) : ''}
     <div class="rc-stats">
-      <div class="stat-chip">${r.travel_time_min}<span class="lbl"> min</span></div>
+      ${(ready && r.bayes) ? '' : `<div class="stat-chip">${r.travel_time_min}<span class="lbl"> min</span></div>`}
       <div class="stat-chip">${r.distance_km}<span class="lbl"> km</span></div>
       ${(ready && riskLevel && !isPureMetro && !isPureBus)
-        ? `<div class="stat-chip" style="color:${riskColor}">${r.risk_score || 0}<span class="lbl" style="color:${riskColor}99"> risk</span></div>`
+        ? `<div class="stat-chip" style="color:${riskColor}" title="Heuristic risk score">${r.risk_score || 0}<span class="lbl" style="color:${riskColor}99"> risk</span></div>`
         : ''}
       ${(isPureBus || isFeederBus) && r.num_stops != null
         ? `<div class="stat-chip">${r.num_stops}<span class="lbl"> stops</span></div>`
@@ -1337,7 +1366,7 @@ function buildBusJourney(r) {
         border-radius:6px;padding:2px 8px;
         font-size:11px;font-weight:600;
         margin-right:4px">
-        🚌 ${rt.route_name}
+        ${rt.route_name}
       </span>`
     ).join('');
     html += `<div style="margin:4px 0 8px;display:flex;flex-wrap:wrap;gap:2px">${badges}</div>`;
@@ -1394,7 +1423,7 @@ function buildWalkBusJourney(r) {
   let html = '<div class="metro-journey">';
   html += '<div class="expand-sec">Journey Breakdown</div>';
 
-  const SEG_ICON  = { walk: '🚶', bike: '🚲', bus: '🚌' };
+  const SEG_ICON  = { walk: icon('walk'), bike: icon('bike'), bus: icon('bus') };
   const SEG_COLOR = { walk: '#607D8B', bike: '#e37400', bus: '#FF5722' };
   const SEG_LABEL = { walk: 'Walk', bike: 'Bike', bus: 'Ride Bus' };
 
@@ -1411,7 +1440,7 @@ function buildWalkBusJourney(r) {
         const badge = seg.matching_routes.slice(0, 2).map(rt =>
           `<span style="background:${color}22;color:${color};border:1px solid ${color}44;
             border-radius:5px;padding:1px 6px;font-size:10px;font-weight:600;margin-right:3px">
-            🚌 ${rt.route_name}</span>`
+            ${rt.route_name}</span>`
         ).join('');
         detail += `<br><div style="margin-top:3px">${badge}</div>`;
       }
@@ -1452,7 +1481,7 @@ function buildMetroJourney(r) {  const segments = r.segments || [];
 
   segments.forEach((seg, i) => {
     const isMetro = seg.type === 'metro';
-    const icon = isMetro ? '🚇' : (seg.type === 'bike' ? '🚲' : seg.type === 'drive' ? '🚕' : '🚶');
+    const segIco = icon(isMetro ? 'metro' : (seg.type === 'bike' ? 'bike' : seg.type === 'drive' ? 'drive' : 'walk'));
     const lineClass = isMetro
       ? `<span class="metro-line-pill ${seg.line || 'blue'}">${(seg.line || 'blue').toUpperCase()} LINE</span>`
       : '';
@@ -1475,13 +1504,13 @@ function buildMetroJourney(r) {  const segments = r.segments || [];
           ? '<span style="color:#34a853">Departing now</span>'
           : `<span style="color:#1a73e8">Boards in ${nt.minutes_away} min</span>`;
         detail += `<br><div style="margin-top:4px;font-size:11px">
-          🚇 Next: <b>${nt.departure_time}</b> · ${away}
+          Next train <b>${nt.departure_time}</b> · ${away}
         </div>`;
       }
     } else {
       detail = `${seg.from} → ${seg.to} · ${seg.distance_km} km`;
       if (seg.cab_note) {
-        detail += `<br><small style="color:#1a73e8">🚕 ${seg.cab_note}</small>`;
+        detail += `<br><small style="color:#1a73e8">${seg.cab_note}</small>`;
       }
     }
 
@@ -1493,7 +1522,7 @@ function buildMetroJourney(r) {  const segments = r.segments || [];
     html += `
     <div class="journey-seg">
       <div class="seg-track">
-        <div class="seg-icon ${seg.type}">${icon}</div>
+        <div class="seg-icon ${seg.type}">${segIco}</div>
         ${!isLast(i) ? `<div class="seg-connector ${seg.type}"></div>` : ''}
       </div>
       <div class="seg-body">
@@ -1508,7 +1537,7 @@ function buildMetroJourney(r) {  const segments = r.segments || [];
   if (r.interchange && r.interchange_note) {
     html += `
     <div class="metro-note-banner">
-      🔄 ${r.interchange_note}
+      ${icon('swap')} ${r.interchange_note}
     </div>`;
   }
 
@@ -1516,7 +1545,7 @@ function buildMetroJourney(r) {  const segments = r.segments || [];
   if (r.disruption_flags && r.disruption_flags.length > 0) {
     r.disruption_flags.forEach(flag => {
       html += `<div class="metro-note-banner" style="background:#fce8e6;border-color:#ea4335;color:#c5221f">
-        ⚠️ ${flag}
+        ${icon('alert')} ${flag}
       </div>`;
     });
   }
@@ -1563,7 +1592,7 @@ function buildExpandedDetail(r, ready) {
 
     if (allActive.length === 0) {
       html += '<div class="expand-sec">Disruptions on this Route (0)</div>';
-      html += '<div class="expand-clear">✓ No active disruptions</div>';
+      html += `<div class="expand-clear">${icon('check')} No active disruptions</div>`;
     } else {
       // Route-specific disruptions
       if (specific.length > 0) {
@@ -1618,17 +1647,17 @@ function toggleAreaEvents(id) {
 function buildEventCard(ev, isFuture = false, isAreaWide = false) {
   const isLive = ev.source === 'tomtom_traffic';
   const dur    = ev.impact_duration_label ? ` · ${ev.impact_duration_label}` : '';
-  const src    = isLive ? '📡 TomTom Live' : ev.source === 'newsapi' ? '📰 NewsAPI' : '📡 RSS';
+  const src    = sourceLabel(ev.source);
   const ftag   = isFuture  ? '<span class="future-tag">Upcoming</span>' : '';
   const atag   = isAreaWide ? '<span class="area-tag">Area-wide</span>'  : '';
-  const corrTag = ev.severity_corrected ? '<span class="hgnn-tag">HGNN ✓</span>' : '';
+  const corrTag = '';
   return `
   <div class="ev-item ${ev.severity} ${isAreaWide ? 'area-wide-ev' : ''}">
     <div class="ev-head">
       <span class="ev-type" style="color:${ev.color || '#5f6368'}">${ev.event_type.replace(/_/g, ' ')}${ftag}${atag}${corrTag}</span>
       <span class="ev-age">${ev.age_label || ''}</span>
     </div>
-    <div class="ev-loc">📍 ${ev.location}</div>
+    <div class="ev-loc">${icon('pin')} ${esc(ev.location)}</div>
     <div class="ev-reason">${ev.reason}</div>
     <div class="ev-meta">
       <span class="${isLive ? 'live' : ''}">${src}</span>
@@ -1649,13 +1678,12 @@ function buildWeatherBanner(weather) {
   const humid  = raw.humidity  != null ? `${raw.humidity}% humidity` : '';
   const wind   = raw.wind_speed != null ? `${raw.wind_speed} m/s wind` : '';
   const rain   = raw.rain_1h > 0 ? `${raw.rain_1h} mm/h rain` : '';
-  const icon   = sev === 'high' ? '🌧️' : sev === 'medium' ? '🌦️'
-               : cond === 'Thunderstorm' ? '⛈️' : cond === 'Fog' || cond === 'Haze' ? '🌫️' : '☀️';
+  const wIcon  = icon('weather');
   const detail = [temp, cond, rain, wind, humid].filter(Boolean).join(' · ');
   return `
   <div class="divider"></div>
   <div class="weather-banner">
-    <div class="weather-icon">${icon}</div>
+    <div class="weather-icon">${wIcon}</div>
     <div class="weather-body">
       <div class="weather-title">City-wide Weather · Kolkata</div>
       <div class="weather-detail">${detail || 'Conditions normal'}</div>
@@ -1703,10 +1731,10 @@ function clearMap() {
   if (leg) leg.remove();
 }
 
-function pin(emoji) {
+function pin(color) {
   return L.divIcon({
-    html: `<div style="font-size:22px;line-height:1">${emoji}</div>`,
-    className: '', iconSize: [26, 26], iconAnchor: [13, 13],
+    html: `<div class="um-pin" style="background:${color}"></div>`,
+    className: '', iconSize: [18, 18], iconAnchor: [9, 9],
   });
 }
 
@@ -1762,7 +1790,220 @@ function _updateZoneLegend(markers) {
   document.body.appendChild(leg);
 }
 
+// ── Route preference (client-side re-rank on the Bayesian outputs) ──────────
+let _pref = 'reliable';
+function _score(r) {
+  const b = r.bayes;
+  if (!b) return null;
+  return _pref === 'fastest' ? b.expected_time_min : (b.cvar_time_min ?? b.p95_time_min ?? b.expected_time_min);
+}
+function _applyPreference() {
+  if (!currentRoutes.length || !currentRoutes.some(r => r.bayes)) return;
+  if (!currentRoutes.some(r => '_serverBest' in r)) currentRoutes.forEach(r => { r._serverBest = !!r.is_best; });
+  let best = -1, bestV = Infinity;
+  currentRoutes.forEach((r, i) => { const v = _score(r); if (v != null && v < bestV) { bestV = v; best = i; } });
+  if (best < 0) return;
+  currentRoutes.forEach((r, i) => { r.is_best = i === best; });
+}
+function setPreference(p) {
+  _pref = p;
+  document.querySelectorAll('.pref-opt').forEach(b => b.classList.toggle('active', b.dataset.pref === p));
+  if (!disruptionsLoaded) return;
+  _applyPreference();
+  activeIdx = Math.max(0, currentRoutes.findIndex(r => r.is_best));
+  selectRoute(activeIdx);
+}
+function routes_maxBad() {
+  return Math.max(1, ...currentRoutes.map(r => r.bayes ? (r.bayes.cvar_time_min || r.bayes.p95_time_min || 0) : 0));
+}
+function _fmt(m) { return m == null ? '—' : (m >= 100 ? Math.round(m) : m.toFixed(m < 10 ? 1 : 0)); }
+function buildTimes(r, maxBad) {
+  const b = r.bayes;
+  const bad = b.cvar_time_min ?? b.p95_time_min;
+  const free = b.free_flow_min ?? r.travel_time_min;
+  const delay = Math.max(0, b.expected_time_min - free);
+  const spread = bad - b.expected_time_min;
+  return `
+    <div class="rc-times">
+      <div class="rc-time" title="Mean travel time given current incident reports">
+        <div class="v">${_fmt(b.expected_time_min)}<small> min</small></div><div class="k">Expected</div></div>
+      <div class="rc-time ${spread > 3 ? 'bad' : ''}" title="Average of the worst 10% of outcomes (CVaR)">
+        <div class="v">${_fmt(bad)}<small> min</small></div><div class="k">Bad case</div></div>
+      <div class="rc-time" title="Expected delay over free-flow time">
+        <div class="v">+${_fmt(delay)}<small> min</small></div><div class="k">Delay</div></div>
+    </div>
+    <div class="rel-bar" title="Bad-case time relative to the slowest option"><span style="width:${Math.min(100, 100 * bad / maxBad)}%"></span></div>`;
+}
+
+// ── "Why this route?" — rendered from the model's own counterfactual ─────────
+function buildWhyBox(exp, routes) {
+  const ev = (exp.evidence || []).slice(0, 3);
+  const lbl = i => esc((routes[i] && routes[i].label) || `Route ${i + 1}`).replace(/^Best\s*[·•]\s*/i, '');
+  const rows = ev.map(e => `
+      <div class="why-ev-row">
+        <span class="sev-tag ${esc(e.severity)}">${esc(e.severity)}</span>
+        <span><b>${esc((e.event_type || '').replace(/_/g, ' '))}</b> on ${esc((e.road || '').replace(/\b\w/g, c => c.toUpperCase()))}
+        · ${e.reports} report${e.reports === 1 ? '' : 's'}${e.decisive ? ` · <b>decisive</b> (else ${lbl(e.best_without)})` : ''}</span>
+      </div>`).join('');
+  const serverBest = routes.findIndex(r => r._serverBest);
+  const nowBest = routes.findIndex(r => r.is_best);
+  const prefNote = (_pref === 'fastest' && serverBest >= 0 && nowBest !== serverBest)
+    ? `<div class="why-note">Showing the fastest on average. The reliability-first choice is ${lbl(serverBest)}.</div>` : '';
+  return `
+    <div class="why">
+      <div class="why-title">${icon('info')} Why this route</div>
+      <div class="why-text">${esc(exp.text || '')}</div>
+      ${rows ? `<div class="why-ev">${rows}</div>` : ''}
+      ${prefNote}
+    </div>`;
+}
+
+// ── Tabs ─────────────────────────────────────────────────────────────────────
+function showTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.getElementById('panel').hidden = name !== 'routes';
+  document.getElementById('panel-incidents').hidden = name !== 'incidents';
+  document.getElementById('panel-about').hidden = name !== 'about';
+  if (name === 'incidents') loadIncidents();
+  if (name === 'about') renderAbout();
+}
+
+// ── Live incidents (stored by the hourly collector) ─────────────────────────
+let _incidents = null, _incFilter = 'all', _incLayers = [];
+async function loadIncidents(force = false) {
+  const el = document.getElementById('panel-incidents');
+  if (_incidents && !force) { renderIncidents(); return; }
+  el.innerHTML = '<div class="loading-row"><div class="spinner"></div><span>Loading incidents…</span></div>';
+  try {
+    const res = await fetch('/api/events');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    _incidents = await res.json();
+    _setFreshness(_incidents);
+    renderIncidents();
+  } catch (e) {
+    el.innerHTML = `<div class="empty-state"><div class="empty-ico">${icon('alert','ico-lg')}</div><p class="empty-title">Incidents unavailable</p><p>${esc(e.message)}</p></div>`;
+  }
+}
+function setIncFilter(f) { _incFilter = f; renderIncidents(); }
+function renderIncidents() {
+  const el = document.getElementById('panel-incidents');
+  const all = (_incidents && _incidents.events) || [];
+  const c = { high: 0, medium: 0, low: 0 };
+  all.forEach(e => { if (c[e.severity] != null) c[e.severity]++; });
+  const list = _incFilter === 'all' ? all : all.filter(e => e.severity === _incFilter);
+  const win = _incidents && _incidents.window_hours;
+  let html = `
+    <div class="inc-head"><div class="sec-lbl" style="margin:0">Last ${win || 3} h · ${all.length} incidents</div>
+      <span class="src-tag">${esc(_ageText(_incidents && _incidents.latest_fetched_at))}</span></div>
+    <div class="inc-summary">
+      <div class="inc-stat high"><div class="v">${c.high}</div><div class="k">High</div></div>
+      <div class="inc-stat medium"><div class="v">${c.medium}</div><div class="k">Medium</div></div>
+      <div class="inc-stat low"><div class="v">${c.low}</div><div class="k">Low</div></div>
+    </div>
+    <div class="inc-filter">${['all','high','medium','low'].map(f =>
+      `<button class="${_incFilter === f ? 'active' : ''}" onclick="setIncFilter('${f}')">${f[0].toUpperCase() + f.slice(1)}</button>`).join('')}</div>`;
+  if (!list.length) {
+    html += `<div class="empty-state"><div class="empty-ico">${icon('check','ico-lg')}</div><p>No incidents in this window.</p></div>`;
+  }
+  list.slice(0, 150).forEach((e, i) => {
+    html += `
+    <div class="ev-item inc-item ${esc(e.severity)}" onclick="focusIncident(${all.indexOf(e)})">
+      <div class="ev-head">
+        <span class="ev-type">${esc((e.event_type || '').replace(/_/g, ' '))}</span>
+        <span class="sev-tag ${esc(e.severity)}">${esc(e.severity)}</span>
+      </div>
+      <div class="ev-loc">${icon('pin')} ${esc(e.location || e.road_name || 'Kolkata')}</div>
+      ${e.reason ? `<div class="ev-reason">${esc(e.reason)}</div>` : ''}
+      <div class="ev-meta"><span class="src-tag">${esc(sourceLabel(e.source))}</span><span class="src-tag">${esc(e.age_label || '')}</span></div>
+    </div>`;
+  });
+  el.innerHTML = html;
+  const n = c.high + c.medium;
+  document.getElementById('inc-count').textContent = n ? String(n) : '';
+}
+function focusIncident(i) {
+  const e = _incidents.events[i];
+  if (!e || e.lat == null) { toast('No map position for this report'); return; }
+  _incLayers.forEach(l => map.removeLayer(l)); _incLayers = [];
+  const zc = ZONE_COLOR[e.severity] || ZONE_COLOR.low;
+  const mk = L.marker([e.lat, e.lon], { icon: L.divIcon({
+    html: `<div class="um-marker" style="background:${zc.fill}">${icon(e.event_type)}</div>`,
+    className: '', iconSize: [26, 26], iconAnchor: [13, 13] }) }).addTo(map)
+    .bindPopup(`<b>${esc((e.event_type || '').replace(/_/g, ' '))}</b><br>${esc(e.location || '')}<br><small>${esc(e.reason || '')}</small>`).openPopup();
+  _incLayers.push(mk);
+  map.setView([e.lat, e.lon], 15);
+}
+
+// ── Freshness indicator ─────────────────────────────────────────────────────
+function _ageText(iso) {
+  if (!iso) return '';
+  const t = Date.parse(iso.endsWith('Z') || /[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + 'Z');
+  if (isNaN(t)) return '';
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return 'updated just now';
+  if (m < 60) return `updated ${m} min ago`;
+  if (m < 48 * 60) return `updated ${Math.round(m / 60)} h ago`;
+  return `updated ${Math.round(m / 1440)} days ago`;
+}
+let _status = null;
+function _setFreshness(info) {
+  const dot = document.getElementById('fresh-dot');
+  const iso = info && info.latest_fetched_at;
+  if (!iso) { dot.className = 'fresh-dot'; return; }
+  const mins = (Date.now() - Date.parse(/Z|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + 'Z')) / 60000;
+  dot.className = 'fresh-dot ' + (mins < 120 ? 'ok' : 'stale');
+  dot.title = 'Incident data ' + _ageText(iso);
+}
+async function loadStatus() {
+  try {
+    const res = await fetch('/api/status');
+    _status = await res.json();
+    const d = _status.data || {};
+    _setFreshness(d);
+    const n = d.n_events != null ? `${d.n_events} incidents in last ${d.window_hours || _status.event_window_hours} h` : 'live data';
+    const age = _ageText(d.latest_fetched_at);
+    setStatus(`${n}${age ? ' · ' + age : ''}`);
+  } catch (e) {
+    setStatus('Ready');
+  }
+  // Prefetch incidents for the tab badge
+  loadIncidents(true).then(() => {
+    if (document.getElementById('panel-incidents').hidden) return;
+  });
+}
+
+// ── About ────────────────────────────────────────────────────────────────────
+function renderAbout() {
+  const s = _status || {};
+  const d = s.data || {};
+  const by = d.by_source ? Object.entries(d.by_source).map(([k, v]) => `${sourceLabel(k)} ${v}`).join(', ') : '—';
+  document.getElementById('panel-about').innerHTML = `
+  <div class="about">
+    <h3>How UrbanMind chooses a route</h3>
+    <ol>
+      <li><b>Collect.</b> Incident reports from TomTom live traffic and Kolkata news feeds are stored every hour.</li>
+      <li><b>Read.</b> A language model extracts the event type, road and severity from each report. TomTom closures are graded high and delays under 15 minutes low.</li>
+      <li><b>Score.</b> A Bayesian model turns the reports on each road into a delay distribution, so every route gets an expected time and a bad-case time.</li>
+      <li><b>Choose.</b> <i>Most reliable</i> minimises the bad case (CVaR, the mean of the worst 10%). <i>Fastest</i> minimises the expected time.</li>
+      <li><b>Explain.</b> Each report is removed in turn. If the choice changes, that report is shown as <b>decisive</b>.</li>
+    </ol>
+    <h4>This deployment</h4>
+    <dl class="kv">
+      <dt>Scoring</dt><dd>${esc(s.scoring_mode || '—')} · ${esc((s.risk_objective || '').toUpperCase())}</dd>
+      <dt>Incidents</dt><dd>${esc(s.event_source === 'db' ? 'stored feed' : (s.event_source || '—'))}, last ${esc(s.event_window_hours || '—')} h</dd>
+      <dt>Sources</dt><dd>${esc(by)}</dd>
+      <dt>Latest report</dt><dd>${esc(_ageText(d.latest_fetched_at) || '—')}</dd>
+    </dl>
+    <h4>Limits</h4>
+    <p>Incident reports are sparse and can lag reality by up to an hour. Bus and metro times come from timetables and are not adjusted for incidents. Treat times as estimates.</p>
+    <h4>Source</h4>
+    <p><a href="https://github.com/sawarn-nik/UrbanMind" target="_blank" rel="noopener">github.com/sawarn-nik/UrbanMind</a></p>
+  </div>`;
+}
+
 // ── Boot ─────────────────────────────────────────────────────────────────────
+_fillIcons();
+loadStatus();
 loadLocations();
 loadMetroOverlay();
 document.getElementById('map-legend').classList.add('visible');

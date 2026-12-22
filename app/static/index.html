@@ -3,139 +3,125 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kolkata Traffic AI</title>
-  <!-- Inline SVG favicon — suppresses 404s for favicon.ico and apple-touch-icon -->
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚦</text></svg>">
-  <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚦</text></svg>">
+  <title>UrbanMind — Risk-aware routing for Kolkata</title>
+  <meta name="description" content="UrbanMind recommends routes in Kolkata using live incident reports, a Bayesian risk model and explanations of why each route was chosen." />
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <link rel="stylesheet" href="/static/urbanmind.css?v=3" />
 </head>
 <body>
 
-  <!-- ── Full-screen map base layer ──────────────────────────────────────── -->
   <div id="map"></div>
 
-  <!-- ── Floating UI shell (pointer-events: none → children opt-in) ──────── -->
   <div class="body">
 
-    <!-- ── Search card — top-left ───────────────────────────────────────── -->
+    <!-- ── Search card — top-left ─────────────────────────────────────────── -->
     <div class="topbar">
 
-      <div class="logo">Kolkata Traffic<span class="logo-dot"> AI</span></div>
+      <div class="brand">
+        <img src="/static/logo.svg" alt="" class="brand-mark" width="28" height="28">
+        <div>
+          <div class="brand-name">UrbanMind</div>
+          <div class="brand-sub">Risk-aware routing · Kolkata</div>
+        </div>
+      </div>
 
       <div class="inputs-wrap">
 
-        <!-- Mode chips — multi-select toggles -->
-        <div class="mode-chips" id="mode-chips">
-            <button class="mode-chip active" data-mode="drive" onclick="toggleMode('drive')" title="Drive">🚗 Drive</button>
-            <button class="mode-chip"        data-mode="walk"  onclick="toggleMode('walk')"  title="Walk">🚶 Walk</button>
-            <button class="mode-chip"        data-mode="bike"  onclick="toggleMode('bike')"  title="Bike">🚲 Bike</button>
-            <button class="mode-chip" data-mode="metro" onclick="toggleMode('metro')" title="Metro">🚇 Metro</button>
-            <button class="mode-chip" data-mode="bus"   onclick="toggleMode('bus')"   title="Bus">🚌 Bus</button>
+        <div class="mode-chips" id="mode-chips" role="group" aria-label="Transport mode">
+          <button class="mode-chip active" data-mode="drive" onclick="toggleMode('drive')" title="Drive"><span class="ico" data-icon="drive"></span>Drive</button>
+          <button class="mode-chip"        data-mode="walk"  onclick="toggleMode('walk')"  title="Walk"><span class="ico" data-icon="walk"></span>Walk</button>
+          <button class="mode-chip"        data-mode="bike"  onclick="toggleMode('bike')"  title="Bike"><span class="ico" data-icon="bike"></span>Bike</button>
+          <button class="mode-chip"        data-mode="metro" onclick="toggleMode('metro')" title="Metro"><span class="ico" data-icon="metro"></span>Metro</button>
+          <button class="mode-chip"        data-mode="bus"   onclick="toggleMode('bus')"   title="Bus"><span class="ico" data-icon="bus"></span>Bus</button>
         </div>
-        <!-- Active mode label -->
         <div class="mode-hint" id="mode-hint">Mode: Drive</div>
 
-        <!-- Source input -->
-        <div class="input-group">
-          <div class="dot dot-src"></div>
-          <input
-            id="src-input"
-            class="loc-input"
-            type="text"
-            placeholder="Source location or station"
-            autocomplete="off"
-            onfocus="openDropdown('src')"
-            onblur="closeDropdown('src', 150)"
-            oninput="filterDropdown('src')"
-          />
+        <div class="od-box">
+          <div class="input-group">
+            <div class="dot dot-src"></div>
+            <input id="src-input" class="loc-input" type="text" placeholder="From — locality or station"
+                   autocomplete="off" aria-label="Start"
+                   onfocus="openDropdown('src')" onblur="closeDropdown('src', 150)" oninput="filterDropdown('src')" />
+          </div>
+          <div id="src-dropdown" class="loc-dropdown"></div>
+
+          <button class="swap-icon" onclick="swapLocations()" title="Swap start and destination" aria-label="Swap"><span class="ico" data-icon="swap"></span></button>
+
+          <div class="input-group">
+            <div class="dot dot-dst"></div>
+            <input id="dst-input" class="loc-input" type="text" placeholder="To — locality or station"
+                   autocomplete="off" aria-label="Destination"
+                   onfocus="openDropdown('dst')" onblur="closeDropdown('dst', 150)" oninput="filterDropdown('dst')" />
+          </div>
+          <div id="dst-dropdown" class="loc-dropdown"></div>
         </div>
-        <!-- Fixed dropdown for source (rendered outside input-group so it overflows) -->
-        <div id="src-dropdown" class="loc-dropdown"></div>
 
-        <!-- Swap button -->
-        <div class="swap-icon" onclick="swapLocations()" title="Swap">⇅</div>
-
-        <!-- Destination input -->
-        <div class="input-group">
-          <div class="dot dot-dst"></div>
-          <input
-            id="dst-input"
-            class="loc-input"
-            type="text"
-            placeholder="Destination location or station"
-            autocomplete="off"
-            onfocus="openDropdown('dst')"
-            onblur="closeDropdown('dst', 150)"
-            oninput="filterDropdown('dst')"
-          />
+        <div class="pref" role="radiogroup" aria-label="Route preference">
+          <button class="pref-opt active" data-pref="reliable" onclick="setPreference('reliable')"
+                  title="Minimise the bad-case travel time (CVaR): avoids routes that could be badly delayed">Most reliable</button>
+          <button class="pref-opt" data-pref="fastest" onclick="setPreference('fastest')"
+                  title="Minimise expected travel time">Fastest</button>
         </div>
-        <!-- Fixed dropdown for destination -->
-        <div id="dst-dropdown" class="loc-dropdown"></div>
 
-        <!-- Go button -->
-        <button id="btn-go" class="btn-go" onclick="go()">Get Routes</button>
+        <button id="btn-go" class="btn-go" onclick="go()">Find routes</button>
       </div>
+    </div>
 
-    </div><!-- /.topbar -->
-
-    <!-- ── Route panel — right side ─────────────────────────────────────── -->
+    <!-- ── Right panel with tabs ───────────────────────────────────────────── -->
     <div class="panel">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="routes"    onclick="showTab('routes')">Routes</button>
+        <button class="tab"        data-tab="incidents" onclick="showTab('incidents')">Live incidents <span class="tab-count" id="inc-count"></span></button>
+        <button class="tab"        data-tab="about"     onclick="showTab('about')">About</button>
+      </div>
       <div class="panel-inner" id="panel">
         <div class="empty-state">
-          <div class="icon">🗺️</div>
-          <p>Select source and destination,<br>then press <strong>Get Routes</strong>.</p>
+          <div class="empty-ico"><span class="ico ico-lg" data-icon="route"></span></div>
+          <p class="empty-title">Plan a trip</p>
+          <p>Choose a start and destination, then press <strong>Find routes</strong>.
+             Routes are ranked by expected delay from current incident reports.</p>
         </div>
       </div>
-    </div><!-- /.panel -->
+      <div class="panel-inner" id="panel-incidents" hidden></div>
+      <div class="panel-inner" id="panel-about" hidden></div>
+    </div>
 
-  </div><!-- /.body -->
-
-  <!-- ── Metro line legend — bottom-left (hidden until metro mode) ────────── -->
-  <div id="map-legend" class="map-legend">
-    <div class="legend-title">Metro Lines</div>
-    <div class="legend-row">
-      <div class="legend-line" style="background:#2196F3"></div>
-      <span>Blue — North–South</span>
-    </div>
-    <div class="legend-row">
-      <div class="legend-line" style="background:#4CAF50"></div>
-      <span>Green — East–West</span>
-    </div>
-    <div class="legend-row">
-      <div class="legend-line" style="background:#9C27B0"></div>
-      <span>Purple — Joka–Majerhat</span>
-    </div>
-    <div class="legend-row">
-      <div class="legend-line" style="background:#FF9800"></div>
-      <span>Orange — Kavi S.–Beleghata</span>
-    </div>
-    <div class="legend-row">
-      <div class="legend-line" style="background:#FFC107"></div>
-      <span>Yellow — Noapara–Jai Hind</span>
-    </div>
   </div>
 
-  <!-- Bus legend — bottom left, shown only when bus mode active -->
+  <!-- ── Metro line legend ─────────────────────────────────────────────────── -->
+  <div id="map-legend" class="map-legend">
+    <div class="legend-title">Metro lines</div>
+    <div class="legend-row"><div class="legend-line" style="background:#2196F3"></div><span>Blue — North–South</span></div>
+    <div class="legend-row"><div class="legend-line" style="background:#4CAF50"></div><span>Green — East–West</span></div>
+    <div class="legend-row"><div class="legend-line" style="background:#9C27B0"></div><span>Purple — Joka–Majerhat</span></div>
+    <div class="legend-row"><div class="legend-line" style="background:#FF9800"></div><span>Orange — Kavi S.–Beleghata</span></div>
+    <div class="legend-row"><div class="legend-line" style="background:#FFC107"></div><span>Yellow — Noapara–Jai Hind</span></div>
+  </div>
+
   <div class="map-legend" id="bus-legend" style="display:none">
-    <div class="legend-title">Bus Routes</div>
-    <div class="legend-row"><div class="legend-line" style="background:#1a73e8"></div> AC Bus</div>
+    <div class="legend-title">Bus routes</div>
+    <div class="legend-row"><div class="legend-line" style="background:#1a73e8"></div> AC bus</div>
     <div class="legend-row"><div class="legend-line" style="background:#34a853"></div> Government</div>
     <div class="legend-row"><div class="legend-line" style="background:#FF5722"></div> Non-AC</div>
-    <div class="legend-row"><div class="legend-line" style="background:#9c27b0"></div> Mini Bus</div>
-    <div class="legend-row"><div class="legend-dot" style="background:#FF5722;border:2px solid #fff"></div> Bus Stop</div>
+    <div class="legend-row"><div class="legend-line" style="background:#9c27b0"></div> Mini bus</div>
+    <div class="legend-row"><div class="legend-dot" style="background:#FF5722;border:2px solid #fff"></div> Bus stop</div>
   </div>
 
-  <!-- ── Status bar — bottom-centre ───────────────────────────────────────── -->
+  <!-- ── Status bar: data freshness + method ───────────────────────────────── -->
   <div class="statusbar">
-    <span id="status-l">Kolkata Traffic AI — ready</span>
+    <span class="fresh-dot" id="fresh-dot"></span>
+    <span id="status-l">Connecting…</span>
   </div>
 
-  <!-- Toast -->
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="/static/scripts.js?v=10"></script>
+  <script src="/static/scripts.js?v=12"></script>
 
 </body>
 </html>
