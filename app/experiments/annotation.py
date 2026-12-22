@@ -97,6 +97,10 @@ def export(db: str, n: int, out: str, seed: int = 13, unstructured_share: float 
     # labels are independent of the system; road_name/location are shown
     # because annotators must judge whether the extracted location is correct.
     base = sample[["id", "source", "raw_text", "road_name", "location"]].copy()
+    # The TomTom fetcher writes its severity mapping into the text ("— HIGH SEVERITY");
+    # remove it so annotators never see a system label.
+    base["raw_text"] = base["raw_text"].str.replace(
+        r"\s*—\s*(?:HIGH|MEDIUM|LOW)\s+SEVERITY", "", regex=True, case=False)
     for c in ("gold_severity", "gold_event_type", "location_correct", "notes"):
         base[c] = ""
     ensure_out(out)
@@ -115,8 +119,9 @@ def _norm(s: pd.Series) -> pd.Series:
 
 def agree(a_path: str, b_path: str, out: str, adjudicated: str | None = None) -> dict:
     from sklearn.metrics import cohen_kappa_score, confusion_matrix
-    a = pd.read_csv(a_path)
-    b = pd.read_csv(b_path)
+    read = lambda p: pd.read_excel(p, sheet_name="label") if p.endswith(".xlsx") else pd.read_csv(p)
+    a = read(a_path)
+    b = read(b_path)
     m = a.merge(b, on="id", suffixes=("_a", "_b"))
     res = {"n_items": int(len(m))}
     for field in ("gold_severity", "gold_event_type", "location_correct"):
