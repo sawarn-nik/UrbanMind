@@ -165,6 +165,7 @@ function toggleMode(mode) {
 
     _syncPlaceholders(_resolveDisplayMode());
     _updateModeHint();
+    syncTransitOverlays();
     return;
   }
 
@@ -179,24 +180,24 @@ function toggleMode(mode) {
       selectedModes.add('bus');   // replace everything with pure bus
     }
   } else {
+    // Work on a copy so a rejected combination leaves the state untouched.
+    const next = new Set(selectedModes);
     // Adding walk or bike while bus is active: keep bus (valid combo)
     // Adding anything else while bus is active: drop bus first
-    if (selectedModes.has('bus') && mode !== 'walk' && mode !== 'bike') {
-      selectedModes.delete('bus');
-    }
+    if (next.has('bus') && mode !== 'walk' && mode !== 'bike') next.delete('bus');
     // If bus+walk/bike already selected and user adds a third: drop bus
-    if (selectedModes.has('bus') && selectedModes.size >= 2) {
-      selectedModes.delete('bus');
-    }
+    if (next.has('bus') && next.size >= 2) next.delete('bus');
+    // Switching away from bus (e.g. walk+bus -> drive) starts a fresh selection
+    if (selectedModes.has('bus') && !next.has('bus') && mode !== 'walk' && mode !== 'bike') next.clear();
 
-    // Validate the new combo before committing
-    const tentative = [...selectedModes, mode];
-    const err = _validateModes(tentative);
+    const err = _validateModes([...next, mode]);
     if (err) {
       _flashChipError(mode, err);
       return;
     }
-    selectedModes.add(mode);
+    next.add(mode);
+    selectedModes.clear();
+    next.forEach(m => selectedModes.add(m));
   }
 
   // Sync chip visuals
@@ -221,6 +222,7 @@ function toggleMode(mode) {
     document.getElementById('map-legend').style.display  = '';
     document.getElementById('panel').innerHTML = EMPTY_HTML;
   }
+  syncTransitOverlays();
 
   _syncPlaceholders(_resolveDisplayMode());
   _updateModeHint();
@@ -507,15 +509,25 @@ function swapLocations() {
 }
 
 // ── Metro overlay ────────────────────────────────────────────────────────────
+let _metroData = null;
 async function loadMetroOverlay() {
-  clearOverlay();
   try {
-    const data = await (await fetch('/api/metro-overlay')).json();
-    drawMetroOverlay(data);
-    document.getElementById('map-legend').classList.add('visible');
+    if (!_metroData) _metroData = await (await fetch('/api/metro-overlay')).json();
+    syncTransitOverlays();
   } catch (e) {
     /* metro overlay is optional */
   }
+}
+
+// One place decides which transit layer is on the map:
+// bus selected -> bus network only; otherwise -> metro lines.
+function syncTransitOverlays() {
+  const busMode = selectedModes.has('bus');
+  const wantMetro = !busMode;
+  if (wantMetro && !overlayLayers.length && _metroData) drawMetroOverlay(_metroData);
+  if (!wantMetro && overlayLayers.length) clearOverlay();
+  document.getElementById('map-legend').style.display = wantMetro ? '' : 'none';
+  document.getElementById('bus-legend').style.display = (busMode && busOverlayLayers.length) ? '' : 'none';
 }
 
 function drawMetroOverlay(geojson) {
@@ -631,14 +643,17 @@ async function loadBusOverlay() {
   if (_busNetwork) {
     drawBusOverlay(_busNetwork);
     renderBusNetworkPanel(_busNetwork);
+    syncTransitOverlays();
     return;
   }
 
   try {
     const data = await (await fetch('/api/bus-network')).json();
     _busNetwork = data;
+    if (!selectedModes.has('bus')) return;   // user switched away while loading
     drawBusOverlay(data);
     renderBusNetworkPanel(data);
+    syncTransitOverlays();
   } catch (e) {
     /* bus overlay is optional */
     renderBusNetworkPanel({ routes: [], stops: [], error: true });
@@ -2019,6 +2034,6 @@ function renderAbout() {
 _fillIcons();
 loadStatus();
 loadLocations();
-loadMetroOverlay();
 document.getElementById('map-legend').classList.add('visible');
+loadMetroOverlay();
 _updateModeHint();
