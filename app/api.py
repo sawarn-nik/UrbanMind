@@ -1060,8 +1060,14 @@ def _route_road_times(route_data: dict) -> dict[str, float]:
     nodes = route_data.get("node_ids") or route_data.get("nodes")
     if nodes and len(nodes) > 1:
         try:
-            from routing.route_engine import _load_graph
-            rt = road_times_from_graph(_load_graph(), nodes)
+            mode = route_data.get("mode") or "drive"
+            if mode in ("walk", "bike"):
+                from routing.multimodal import _load_or_download_graph, _GRAPH_WALK, _GRAPH_BIKE
+                g = _load_or_download_graph(mode, _GRAPH_WALK if mode == "walk" else _GRAPH_BIKE)
+            else:
+                from routing.route_engine import _load_graph
+                g = _load_graph()
+            rt = road_times_from_graph(g, nodes)
             if sum(rt.values()) > 0:
                 return rt
         except Exception:

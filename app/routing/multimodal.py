@@ -272,34 +272,37 @@ _GRAPH_PLACES = [
 ]
 
 # In-process graph cache — each pkl is loaded exactly once per server lifetime
-_GRAPH_CACHE: dict[str, object] = {}
+from routing.route_engine import (  # one shared, array-backed graph cache
+    _GRAPH_CACHE, slim_graph, penalised_shortest_path, load_compact_graph,
+)
+from routing.compact_graph import nearest_node
 
 
-def _load_or_download_graph(network_type: str, cache_path: str):
-    if cache_path in _GRAPH_CACHE:
-        return _GRAPH_CACHE[cache_path]
-    if os.path.exists(cache_path):
-        print(f"  [Route] Loading cached {network_type} graph ...")
-        with open(cache_path, "rb") as f:
-            g = pickle.load(f)
-        print(f"  [Route] {network_type} graph loaded ({len(g.nodes):,} nodes)")
-        _GRAPH_CACHE[cache_path] = g
-        return g
+def _download_graph(network_type: str, cache_path: str):
     print(f"  [Route] Downloading OSM {network_type} network (one-time) ...")
     ox.settings.timeout = 180
     last_err = None
     for ep in _OVERPASS_ENDPOINTS:
         try:
             ox.settings.overpass_url = ep
-            g = ox.graph_from_place(_GRAPH_PLACES, network_type=network_type, retain_all=False)
+            g = slim_graph(ox.graph_from_place(_GRAPH_PLACES, network_type=network_type, retain_all=False))
             os.makedirs(os.path.dirname(cache_path), exist_ok=True)
             with open(cache_path, "wb") as f:
                 pickle.dump(g, f, protocol=pickle.HIGHEST_PROTOCOL)
-            _GRAPH_CACHE[cache_path] = g
             return g
         except Exception as e:
             last_err = e
     raise RuntimeError(f"Failed to download {network_type} graph: {last_err}")
+
+
+def _load_or_download_graph(network_type: str, cache_path: str):
+    if cache_path in _GRAPH_CACHE:
+        return _GRAPH_CACHE[cache_path]
+    print(f"  [Route] Loading {network_type} graph ...")
+    g = load_compact_graph(cache_path, lambda: _download_graph(network_type, cache_path))
+    print(f"  [Route] {network_type} graph loaded ({len(g.nodes):,} nodes)")
+    _GRAPH_CACHE[cache_path] = g
+    return g
 
 # ── Hardcoded Kolkata landmark coordinates ────────────────────────────────────
 # These are places that Nominatim frequently misresolves (returns wrong country
@@ -479,21 +482,20 @@ def _multi_segment_geojson_mixed(
     graph = _load_or_download_graph(network_type, cache)
     sc = _geocode(source)
     dc = _geocode(destination)
-    sn = ox.distance.nearest_nodes(graph, X=sc[1], Y=sc[0])
-    dn = ox.distance.nearest_nodes(graph, X=dc[1], Y=dc[0])
+    sn = nearest_node(graph, X=sc[1], Y=sc[0])
+    dn = nearest_node(graph, X=dc[1], Y=dc[0])
 
-    G = graph.copy(); raw = []; seen = []; dupes = 0
+    penalty: dict = {}; raw = []; seen = []; dupes = 0
     for _ in range(MAX_ROUTES * 6):
         if len(raw) >= MAX_ROUTES or dupes >= MAX_CONSECUTIVE_DUPES:
             break
-        r = ox.shortest_path(G, sn, dn, weight="length")
+        r = penalised_shortest_path(graph, sn, dn, penalty)
         if r is None:
             break
         es = frozenset(zip(r[:-1], r[1:]))
         new = all(_routes_are_distinct(es, p, MIN_ROUTE_DIVERGENCE) for p in seen)
         for u, v in zip(r[:-1], r[1:]):
-            for k in G[u][v]:
-                G[u][v][k]["length"] *= 5.0
+            penalty[(u, v)] = penalty.get((u, v), 1.0) * 5.0
         if not new:
             dupes += 1
             continue
@@ -527,21 +529,20 @@ def _road_routes(source: str, destination: str, network_type: str, speed_kmh: fl
     graph = _load_or_download_graph(network_type, cache)
     sc = _geocode(source)
     dc = _geocode(destination)
-    sn = ox.distance.nearest_nodes(graph, X=sc[1], Y=sc[0])
-    dn = ox.distance.nearest_nodes(graph, X=dc[1], Y=dc[0])
+    sn = nearest_node(graph, X=sc[1], Y=sc[0])
+    dn = nearest_node(graph, X=dc[1], Y=dc[0])
 
-    G = graph.copy(); raw = []; seen = []; dupes = 0
+    penalty: dict = {}; raw = []; seen = []; dupes = 0
     for _ in range(MAX_ROUTES * 6):
         if len(raw) >= MAX_ROUTES or dupes >= MAX_CONSECUTIVE_DUPES:
             break
-        r = ox.shortest_path(G, sn, dn, weight="length")
+        r = penalised_shortest_path(graph, sn, dn, penalty)
         if r is None:
             break
         es = frozenset(zip(r[:-1], r[1:]))
         new = all(_routes_are_distinct(es, p, MIN_ROUTE_DIVERGENCE) for p in seen)
         for u, v in zip(r[:-1], r[1:]):
-            for k in G[u][v]:
-                G[u][v][k]["length"] *= 5.0
+            penalty[(u, v)] = penalty.get((u, v), 1.0) * 5.0
         if not new:
             dupes += 1
             continue
@@ -587,9 +588,9 @@ def _road_route_single_best(
         dc = _geocode(destination)
         if _haversine_km(sc[0], sc[1], dc[0], dc[1]) < 0.05:
             return None
-        sn = ox.distance.nearest_nodes(graph, X=sc[1], Y=sc[0])
-        dn = ox.distance.nearest_nodes(graph, X=dc[1], Y=dc[0])
-        r = ox.shortest_path(graph, sn, dn, weight="length")
+        sn = nearest_node(graph, X=sc[1], Y=sc[0])
+        dn = nearest_node(graph, X=dc[1], Y=dc[0])
+        r = penalised_shortest_path(graph, sn, dn, {})
         if r is None:
             return None
         roads = extract_road_names(graph, r)
